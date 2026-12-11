@@ -1,0 +1,1155 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Centinela 3D: centro de monitoreo SOC</title>
+<meta name="theme-color" content="#0b0e14">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Exo+2:wght@600;800&family=Rajdhani:wght@600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: centro de datos sobrio y preciso; la IA habla claro y en corto
+   IDEA: el analista en medio del centro de datos; el globo muestra de dónde vienen los ataques y el rack físico muestra qué pasa en la red
+   PICTURE: plataforma oscura de grafito con franjas de luz azul, torre de datos bajo el globo, paneles de vidrio oscuro
+   COLOUR and TYPE: grafito #0b0e14/#161a22, azul eléctrico #3b82f6/#60a5fa; severidad azul/naranja/rojo/magenta; Exo 2 títulos, Rajdhani datos
+   LAYOUT: KPIs arriba, globo sobre la torre, alertas izq., investigación der., NOVA (IA) junto al globo, equipos a la izquierda, rack físico a la derecha */
+html,body{margin:0;height:100%;background:#0b0e14;font-family:"Segoe UI",Roboto,system-ui,sans-serif;overflow:hidden}
+#load{position:fixed;inset:0;display:grid;place-items:center;color:#e5edff;font:600 20px "Exo 2","Segoe UI",sans-serif;letter-spacing:.04em;z-index:5;background:radial-gradient(circle at 50% 40%,#16233d,#0b0e14 70%)}
+#hint{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:10;background:rgba(14,17,24,.9);border:1px solid rgba(59,130,246,.5);color:#e5edff;padding:10px 16px;border-radius:12px;font-size:14px;line-height:1.4;width:max-content;max-width:min(92vw,760px);text-align:center;pointer-events:none}
+#avbar{position:fixed;top:12px;right:12px;z-index:10;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}.avb{font:600 13px "Segoe UI",sans-serif;color:#e5edff;background:rgba(14,17,24,.9);border:1px solid rgba(59,130,246,.6);border-radius:10px;padding:8px 12px;cursor:pointer}.avb:hover{background:#1d4ed8}
+#bye{position:fixed;inset:0;z-index:20;display:none;place-items:center;background:radial-gradient(circle at 50% 40%,#16233d,#0b0e14 70%);color:#e5edff;font:600 18px "Segoe UI",sans-serif;text-align:center}
+#bye h2{font:800 34px "Exo 2","Segoe UI",sans-serif;color:#60a5fa;margin:0 0 10px}#bye p{opacity:.75;margin:0 0 22px}#bye .avb{font-size:17px;padding:12px 20px;margin:0 6px}
+</style>
+</head>
+<body>
+<div id="load">Conectando con los sensores…</div>
+<div id="bye"><div><h2>Turno terminado</h2><p>Saliste de Centinela 3D. NOVA sigue vigilando la red.</p><button class="avb" id="byeBack">Volver a jugar</button><button class="avb" id="byeClose">Cerrar</button></div></div>
+<div id="hint">Arrastra el globo para girarlo · clic en una línea de ataque para ver qué es · clic en una alerta para investigarla.<br>En el Quest 3: pulsa VR o AR. Apunta con el láser o la mano; pellizca y arrastra para girar el globo.<br>Para acomodar: toma la barrita gris debajo de cada panel (o aprieta el botón lateral del control apuntando al panel) y muévelo; el joystick lo acerca o aleja.<br><small style="opacity:.6">Avatar de NOVA basado en Microsoft Rocketbox (licencia MIT).</small></div>
+<script src="https://cdn.jsdelivr.net/npm/aframe@1.6.0/dist/aframe-v1.6.0.min.js"></script>
+<script>
+(() => {
+  const T = window.THREE, keys = Object.keys(T).filter(k => /^[A-Za-z_$][\w$]*$/.test(k) && k !== 'default');
+  const src = 'const T = window.THREE;\n' + keys.map(k => 'export const ' + k + ' = T.' + k + ';').join('\n') + '\nexport default T;';
+  const im = document.createElement('script'); im.type = 'importmap';
+  im.textContent = JSON.stringify({imports: {three: URL.createObjectURL(new Blob([src], {type: 'text/javascript'})),
+    'three/addons/': 'https://cdn.jsdelivr.net/npm/three@0.164.0/examples/jsm/',
+    '@pixiv/three-vrm': 'https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3/lib/three-vrm.module.min.js'}});
+  document.currentScript.after(im);
+})();
+</script><a-scene renderer="colorManagement:true;antialias:true" xr-mode-ui="enabled:true;XRMode:xr" cursor="rayOrigin:mouse" raycaster="objects:.clickable" loading-screen="enabled:false" fog="type:exponential;color:#0b0e14;density:0.05">
+  <a-entity light="type:ambient;intensity:0.5;color:#9db7ff"></a-entity>
+  <a-entity light="type:directional;intensity:0.45;color:#ffffff" position="2 4 3"></a-entity>
+  <a-entity light="type:point;color:#3b82f6;intensity:1.2;distance:5" position="0 1 -2.3"></a-entity>
+  <a-entity id="alarm" light="type:point;color:#f43f5e;intensity:0;distance:7" position="0 2.6 -1.5"></a-entity>
+  <a-entity id="rig" position="0 0 0">
+    <a-entity id="cam" camera look-controls wasd-controls="acceleration:18" position="0 1.6 0"></a-entity>
+    <a-entity id="ctlL" laser-controls="hand:left" raycaster="objects:.clickable;far:9;lineColor:#60a5fa"></a-entity>
+    <a-entity id="ctlR" laser-controls="hand:right" raycaster="objects:.clickable;far:9;lineColor:#60a5fa"></a-entity>
+    <a-entity hand-tracking-controls="hand:left;modelColor:#9fc4ff"></a-entity>
+    <a-entity hand-tracking-controls="hand:right;modelColor:#9fc4ff"></a-entity>
+  </a-entity>
+  <a-entity id="world"></a-entity>
+</a-scene>
+
+<script>
+{
+const $ = s => document.querySelector(s);
+const scene = $('a-scene'), world = $('#world'), cam = $('#cam');
+const HF = '"Exo 2","Segoe UI",Roboto,sans-serif', F = '"Segoe UI",Roboto,system-ui,sans-serif', DF = 'Rajdhani,"Segoe UI",sans-serif', MONO = 'Consolas,"Roboto Mono",monospace';
+const C = {ink: '#e5edff', dim: '#8b9bb8', blue: '#3b82f6', sky: '#60a5fa', grn: '#34d399', org: '#fb923c', red: '#f43f5e', mag: '#e879f9', gold: '#facc15', cy: '#22d3ee'};
+const PX = 600, P = {}, AR = [], D2R = Math.PI / 180;
+let nid = 0;
+
+/* ================= Datos simulados (formato Wazuh) ================= */
+const AGENTS = [
+  ['SRV-WEB-01', '10.0.0.47', 'Ubuntu 22.04'], ['SRV-BD-01', '10.0.0.52', 'Ubuntu 22.04'],
+  ['SRV-ARCH-01', '10.0.0.23', 'Windows Server 2022'], ['DC-01', '10.0.0.10', 'Windows Server 2022'],
+  ['PC-CONTA-03', '10.0.1.33', 'Windows 11'], ['PC-RH-07', '10.0.1.47', 'Windows 11'],
+  ['LAP-DIR-01', '10.0.1.80', 'Windows 11'], ['FW-PERIMETRO', '10.0.0.1', 'pfSense 2.7']];
+const ORIG = [['Moscú, RU', 55.7, 37.6], ['Pekín, CN', 39.9, 116.4], ['São Paulo, BR', -23.5, -46.6], ['Lagos, NG', 6.5, 3.4],
+  ['Ámsterdam, NL', 52.4, 4.9], ['Bucarest, RO', 44.4, 26.1], ['Hanói, VN', 21, 105.8], ['Ashburn, US', 39, -77.5],
+  ['Seúl, KR', 37.6, 127], ['Teherán, IR', 35.7, 51.4], ['Johannesburgo, ZA', -26.2, 28], ['Sídney, AU', -33.9, 151.2]];
+const HOME = [19.4, -99.1];
+const ACT = ['Bloquear IP', 'Aislar equipo', 'Falso positivo', 'Escalar'];
+const ACTC = [C.red, C.org, C.sky, C.mag];
+const T = [
+  {rule: 5763, lvl: 10, d: 'Fuerza bruta SSH: 8 intentos fallidos en 30 s', m: ['T1110', 'Acceso a credenciales'], ext: 1, ag: [0, 1], ok: 0, conf: 95,
+   mal: 'Botnet de fuerza bruta (familia Mirai)', vec: 'Prueba un diccionario de contraseñas contra SSH, puerto 22',
+   why: 'Una IP de Internet prueba contraseñas sin parar. Bloquearla en el firewall corta el ataque.'},
+  {rule: 31106, lvl: 12, d: 'Intento de inyección SQL en /login.php', m: ['T1190', 'Acceso inicial'], ext: 1, ag: [0], ok: 0, conf: 93,
+   mal: 'Herramienta automatizada sqlmap', vec: "Envía ' OR 1=1 -- en el formulario de acceso",
+   why: 'Ataque web desde fuera y el servidor respondió con error: aún no entra. Basta con bloquear el origen.'},
+  {rule: 31151, lvl: 10, d: 'Escaneo web: 120 respuestas 404 en 1 minuto', m: ['T1595', 'Reconocimiento'], ext: 1, ag: [0], ok: 0, conf: 91,
+   mal: 'Escáner de directorios (tipo Gobuster)', vec: 'Busca rutas como /admin, /backup y /.git',
+   why: 'Un escáner automático busca rutas vulnerables. Bloquear la IP evita que encuentre algo.'},
+  {rule: 4151, lvl: 10, d: 'Firewall: barrido de puertos desde Internet', m: ['T1046', 'Descubrimiento'], ext: 1, ag: [7], ok: 0, conf: 96,
+   mal: 'Escaneo masivo de puertos (tipo Masscan)', vec: 'Revisa los 65 535 puertos en menos de un minuto',
+   why: 'Un escaneo de puertos externo se corta en el perímetro bloqueando la IP.'},
+  {rule: 81618, lvl: 10, d: 'Inicio de sesión VPN de director.general desde país inusual', m: ['T1078', 'Acceso inicial'], ext: 1, ag: [7], ok: 3, conf: 72,
+   mal: 'Posibles credenciales robadas por un infostealer', vec: 'Entró a la VPN con una contraseña válida',
+   why: 'Puede ser el director de viaje o credenciales robadas. Hay que confirmarlo con él: se escala.'},
+  {rule: 87105, lvl: 12, d: 'VirusTotal: ejecutable malicioso en Descargas', m: ['T1204', 'Ejecución'], ext: 0, ag: [4, 5, 6], ok: 1, conf: 94,
+   mal: 'Troyano de robo de datos (familia Agent Tesla)', vec: 'Llegó como adjunto de correo y el usuario lo abrió',
+   why: 'Hay malware dentro de un equipo. Aislarlo de la red evita que se propague mientras se limpia.'},
+  {rule: 100210, lvl: 15, d: 'Posible ransomware: 400 archivos renombrados a .locked', m: ['T1486', 'Impacto'], ext: 0, ag: [2, 4, 5], ok: 1, conf: 98,
+   mal: 'Ransomware (comportamiento tipo LockBit)', vec: 'Cifra archivos en carpetas compartidas',
+   why: 'Cifrado masivo en curso: cada segundo cuenta. Aislar el equipo protege las carpetas compartidas.'},
+  {rule: 87932, lvl: 12, d: 'Conexión a un servidor de comando y control conocido', m: ['T1071', 'Comando y control'], ext: 0, ag: [2, 4, 5, 6], ok: 1, conf: 92,
+   mal: 'Baliza de control remoto (tipo Cobalt Strike)', vec: 'El equipo “llama a casa” cada 60 segundos',
+   why: 'El equipo ya está controlado por el atacante. Aislarlo corta el control remoto.'},
+  {rule: 550, lvl: 7, d: 'Integridad: cambió /etc/nginx/nginx.conf', m: ['T1565', 'Impacto'], ext: 0, ag: [0], ok: 2, conf: 84,
+   note: 'Ventana de mantenimiento autorizada de 02:00 a 04:00 (ticket CAM-2291).', mal: 'Cambio de configuración', vec: 'Edición hecha por el usuario admin.ti',
+   why: 'El cambio coincide con el mantenimiento autorizado. Es un falso positivo.'},
+  {rule: 60122, lvl: 5, d: 'Windows: 3 inicios de sesión fallidos de m.lopez', m: ['T1110', 'Acceso a credenciales'], ext: 0, ag: [5, 6], ok: 2, conf: 86,
+   note: 'Dos minutos después hubo un inicio de sesión correcto en el mismo equipo.', mal: 'Error de contraseña', vec: 'Intentos desde el teclado del propio equipo',
+   why: 'La propia usuaria falló tres veces y luego entró: olvidó su contraseña. Falso positivo.'},
+  {rule: 60154, lvl: 12, d: 'Usuario nuevo agregado a Domain Admins fuera de horario', m: ['T1098', 'Persistencia'], ext: 0, ag: [3], ok: 3, conf: 76,
+   mal: 'Posible persistencia de un atacante', vec: 'Cuenta “soporte2” creada a las 03:12',
+   why: 'Puede ser un administrador legítimo o un atacante quedándose. Requiere investigar: se escala.'},
+  {rule: 92057, lvl: 12, d: 'PowerShell ejecutó un comando codificado en Base64', m: ['T1059.001', 'Ejecución'], ext: 0, ag: [4, 5, 6], ok: 3, conf: 78,
+   mal: 'Script ofuscado', vec: 'powershell -enc JABzAD0ATgBlAHcA…',
+   why: 'No hay daño visible aún, pero la técnica es típica de atacantes. Se escala para revisar qué ejecutó.'}];
+const SEVC = [C.blue, C.org, C.red, C.mag], SEVN = ['Baja', 'Media', 'Alta', 'Crítica'];
+const sev = l => l >= 15 ? 3 : l >= 12 ? 2 : l >= 7 ? 1 : 0;
+const rnd = n => Math.floor(Math.random() * n);
+
+/* ================= Estado ================= */
+let S;
+function fresh() {
+  S = {alerts: [], sel: null, insp: null, fb: null, paused: false, done: 0, ok: 0, ai: 0, fixed: 0, rt: 0, iso: new Set(), blocked: [], rules: [],
+    hist: Array.from({length: 24}, () => [0, 0, 0, 0]), mitre: {}, t0: performance.now(), seq: 4100, auto: false};
+}
+fresh();
+const simTime = ms => { const s = 2 * 3600 + 47 * 60 + Math.floor(((ms == null ? performance.now() : ms) - S.t0) / 1000);
+  return [s / 3600, s / 60 % 60, s % 60].map(v => String(Math.floor(v) % 24).padStart(2, '0')).join(':'); };
+const open = () => S.alerts.filter(a => a.st === 'open');
+const extIP = () => `${[45, 77, 91, 103, 141, 176, 185, 193, 201, 212][rnd(10)]}.${rnd(256)}.${rnd(256)}.${1 + rnd(254)}`;
+
+/* ================= Dibujo ================= */
+function panel(parent, w, h, pos, draw, click) {
+  const id = 'p' + (nid++), c = document.createElement('canvas');
+  c.width = Math.round(w * PX); c.height = Math.round(h * PX);
+  const ctx = c.getContext('2d'), tex = new THREE.CanvasTexture(c);
+  if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({map: tex, transparent: true, depthWrite: false}));
+  const p = {mesh, click, hover: false, redraw() { ctx.clearRect(0, 0, c.width, c.height); draw(ctx, c.width, c.height, p); tex.needsUpdate = true; }};
+  P[id] = p; p.redraw();
+  const el = document.createElement('a-entity');
+  el.setAttribute('position', pos); el.setAttribute('cv', id);
+  parent.appendChild(el); p.el = el;
+  return p;
+}
+function group(pos, rot, parent) {
+  const g = document.createElement('a-entity');
+  g.setAttribute('position', pos); g.setAttribute('rotation', rot || '0 0 0');
+  g._home = [pos, rot || '0 0 0'];                                   // posición original (texto), para «Reacomodar»
+  (parent || world).appendChild(g); return g;
+}
+function rr(x, X, Y, W, H, r) { x.beginPath(); x.roundRect(X, Y, W, H, r); }
+function glass(x, W, H, accent, o) {                                   // vidrio grafito con borde azul, como los tableros del centro de datos
+  o = o || {};
+  const a = o.a == null ? 0.88 : o.a, r = o.r || 18, m = o.m == null ? 10 : o.m;
+  const g = x.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, `rgba(34,40,52,${a})`); g.addColorStop(1, `rgba(14,17,24,${a})`);
+  x.save(); x.shadowColor = accent; x.shadowBlur = o.glow == null ? 18 : o.glow;
+  rr(x, m, m, W - 2 * m, H - 2 * m, r); x.fillStyle = g; x.fill(); x.restore();
+  x.save(); x.globalAlpha = o.line == null ? 0.85 : o.line; x.lineWidth = o.lw || 2.5; x.strokeStyle = accent; rr(x, m, m, W - 2 * m, H - 2 * m, r); x.stroke(); x.restore();
+  x.fillStyle = accent; x.globalAlpha = 0.9; x.fillRect(m + r, m, Math.min(120, W / 4), 4); x.globalAlpha = 1;
+}
+function pill(x, W, H, col, hover, label, size, dis) {
+  x.save(); rr(x, 8, 8, W - 16, H - 16, (H - 16) / 2);
+  if (dis) { x.fillStyle = 'rgba(40,46,60,.85)'; x.fill(); x.restore(); txt(x, label, W / 2, H / 2 - size * 0.62, size, '#5b6578', 800, 'center', HF); return; }
+  x.shadowColor = col; x.shadowBlur = hover ? 30 : 12;
+  const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, hover ? '#fff' : col); g.addColorStop(0.2, col); g.addColorStop(1, col);
+  x.fillStyle = g; x.fill(); x.restore();
+  txt(x, label, W / 2, H / 2 - size * 0.62, size, '#06101e', 800, 'center', HF);
+}
+function txt(x, s, X, Y, size, color, weight, align, font, glow) {
+  x.font = `${weight || 400} ${size}px ${font || F}`; x.fillStyle = color;
+  x.textAlign = align || 'left'; x.textBaseline = 'top';
+  if (glow) { x.save(); x.shadowColor = glow; x.shadowBlur = 16; x.fillText(s, X, Y); x.restore(); } else x.fillText(s, X, Y);
+}
+function fit(x, s, maxW) { if (x.measureText(s).width <= maxW) return s; while (s.length > 1 && x.measureText(s + '…').width > maxW) s = s.slice(0, -1); return s + '…'; }
+function txtFit(x, s, X, Y, maxW, size, color, weight, font) { x.font = `${weight || 400} ${size}px ${font || F}`; txt(x, fit(x, s, maxW), X, Y, size, color, weight, 'left', font); }
+function wrap(x, s, X, Y, maxW, size, color, weight, font, maxLines) {
+  x.font = `${weight || 400} ${size}px ${font || F}`; x.fillStyle = color; x.textAlign = 'left'; x.textBaseline = 'top';
+  let line = '', n = 0;
+  for (const w of s.split(' ')) { const t = line ? line + ' ' + w : w;
+    if (x.measureText(t).width > maxW && line) { x.fillText(line, X, Y); Y += size * 1.3; line = w; if (++n === maxLines) return Y; } else line = t; }
+  if (line) { x.fillText(line, X, Y); Y += size * 1.3; }
+  return Y;
+}
+function badge(x, s, X, Y, col, size) {
+  x.font = `800 ${size}px ${HF}`; const w = x.measureText(s).width + size * 1.2, h = size * 1.6;
+  rr(x, X, Y, w, h, h / 2); x.fillStyle = col; x.fill();
+  txt(x, s, X + w / 2, Y + size * 0.27, size, '#06101e', 800, 'center', HF); return w;
+}
+function gauge(x, cx, cy, r, v, col, label, value) {
+  x.lineWidth = 12; x.strokeStyle = 'rgba(255,255,255,.08)'; x.beginPath(); x.arc(cx, cy, r, 0, 7); x.stroke();
+  x.save(); x.shadowColor = col; x.shadowBlur = 12; x.strokeStyle = col; x.lineCap = 'round';
+  x.beginPath(); x.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.001, Math.min(1, v))); x.stroke(); x.restore();
+  txt(x, value, cx, cy - 22, 36, C.ink, 700, 'center', DF); txt(x, label, cx, cy + r + 14, 19, C.dim, 600, 'center');
+}
+function canvasTex(w, h, draw) { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace; return t; }
+const mat = (c, o) => new THREE.MeshStandardMaterial(Object.assign({color: c, roughness: 0.55, metalness: 0.35}, o || {}));
+const glow = (c, op) => new THREE.MeshBasicMaterial({color: c, transparent: op != null, opacity: op == null ? 1 : op});
+
+/* ================= Sonido ================= */
+let ac = null;
+function beep(f, d, type, vol, slide) {
+  if (!ac) return;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type || 'sine'; o.frequency.value = f; if (slide) o.frequency.exponentialRampToValueAtTime(slide, ac.currentTime + d);
+  g.gain.value = vol || 0.05; g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + d);
+  o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime + d);
+}
+const startAudio = () => { if (!ac) try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} };
+
+AFRAME.registerComponent('cv', {
+  schema: {type: 'string'},
+  init() {
+    const p = P[this.data]; this.el.setObject3D('mesh', p.mesh);
+    if (!p.click) return;
+    this.el.classList.add('clickable'); let last = 0;
+    this.el.addEventListener('click', () => { const n = performance.now(); if (n - last < 300) return; last = n; startAudio(); p.click(); });
+    this.el.addEventListener('mouseenter', () => { p.hover = true; p.redraw(); });
+    this.el.addEventListener('mouseleave', () => { p.hover = false; p.redraw(); });
+  }
+});
+
+/* ================= Escenario: plataforma de centro de datos ================= */
+let tower;
+AFRAME.registerComponent('stage', {
+  init() {
+    const o = this.el.object3D, add = (m, ar) => { o.add(m); if (ar !== false) AR.push(m); return m; };
+    add(new THREE.Mesh(new THREE.SphereGeometry(30, 32, 16), new THREE.MeshBasicMaterial({color: 0x0b0e14, side: THREE.BackSide, fog: false})));
+    const floor = add(new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.MeshStandardMaterial({roughness: 0.8, metalness: 0.2, map: canvasTex(1024, 1024, (x, W) => {
+      x.fillStyle = '#12151c'; x.fillRect(0, 0, W, W);
+      for (let i = 0; i < 16; i++) for (let j = 0; j < 16; j++) { x.fillStyle = (i + j) % 2 ? '#151922' : '#11141a'; x.fillRect(i * 64 + 2, j * 64 + 2, 60, 60); }
+      x.strokeStyle = 'rgba(96,165,250,.18)'; x.lineWidth = 2; for (let i = 0; i <= W; i += 64) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, W); x.moveTo(0, i); x.lineTo(W, i); x.stroke(); }
+      x.strokeStyle = 'rgba(96,165,250,.35)'; x.lineWidth = 3; x.beginPath(); x.moveTo(128, 300); x.lineTo(300, 300); x.lineTo(360, 360); x.lineTo(600, 360); x.moveTo(700, 820); x.lineTo(900, 820); x.lineTo(900, 640); x.stroke();
+      for (const [a, b] of [[3, 5], [12, 3], [5, 12], [13, 11], [8, 14]]) { x.save(); x.shadowColor = '#3b82f6'; x.shadowBlur = 20; x.fillStyle = '#2563eb'; x.fillRect(a * 64 + 20, b * 64 + 26, 24, 12); x.restore(); }
+    })}))); floor.rotation.x = -Math.PI / 2; floor.position.z = -1;
+    // torre de datos bajo el globo
+    tower = new THREE.Group(); tower.position.set(0, 0, -2.35); add(tower);
+    const step = (r, h, y, c) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 8), mat(c)); m.position.y = y; m.rotation.y = Math.PI / 8; tower.add(m); return m; };
+    step(0.85, 0.16, 0.08, '#1a1f29'); step(0.68, 0.16, 0.24, '#1f2531'); step(0.4, 0.5, 0.57, '#232a37');
+    for (const [r, y] of [[0.851, 0.15], [0.681, 0.31]]) { const ring = new THREE.Mesh(new THREE.TorusGeometry(r * 0.93, 0.008, 6, 8), glow(0x3b82f6)); ring.rotation.x = Math.PI / 2; ring.rotation.z = Math.PI / 8; ring.position.y = y; tower.add(ring); }
+    tower.slats = [];
+    for (let i = 0; i < 8; i++) for (let k = 0; k < 4; k++) {
+      const a = i / 8 * Math.PI * 2, s = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.025, 0.01), glow(0x3b82f6, 0.9));
+      s.position.set(Math.sin(a) * 0.372, 0.4 + k * 0.08, Math.cos(a) * 0.372); s.rotation.y = a; tower.add(s); tower.slats.push(s);
+    }
+    const cap = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.42, 48), glow(0x60a5fa, 0.5)); cap.rotation.x = -Math.PI / 2; cap.position.y = 0.83; tower.add(cap);
+    const n = 400, pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { const r = 2 + Math.random() * 6, t = Math.random() * Math.PI * 2; pos.set([Math.cos(t) * r, Math.random() * 4, Math.sin(t) * r], i * 3); }
+    const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.dust = add(new THREE.Points(pg, new THREE.PointsMaterial({color: 0x60a5fa, size: 0.015, transparent: true, opacity: 0.5})));
+  },
+  tick(t) {
+    this.dust.rotation.y = t * 0.00002;
+    tower.slats.forEach((s, i) => s.material.opacity = 0.35 + 0.65 * Math.max(0, Math.sin(t * 0.004 - i * 0.35)));
+  }
+});
+
+/* ================= Globo: se gira arrastrando y sus líneas se pueden tomar ================= */
+const ll = (lat, lon, r) => { const p = (90 - lat) * D2R, t = (lon + 180) * D2R;
+  return new THREE.Vector3(-r * Math.sin(p) * Math.cos(t), r * Math.cos(p), r * Math.sin(p) * Math.sin(t)); };
+const LAND = [
+  [[-168, 65], [-140, 70], [-95, 72], [-80, 63], [-60, 55], [-53, 47], [-70, 43], [-76, 35], [-81, 25], [-97, 26], [-97, 19], [-88, 15], [-83, 9], [-79, 8], [-92, 14], [-105, 20], [-112, 30], [-118, 34], [-124, 40], [-124, 48], [-135, 58], [-150, 60], [-165, 60]],
+  [[-50, 60], [-20, 70], [-30, 82], [-60, 80], [-70, 76]],
+  [[-79, 8], [-60, 10], [-50, 0], [-35, -6], [-40, -22], [-48, -28], [-58, -38], [-65, -55], [-72, -50], [-73, -35], [-70, -18], [-81, -5]],
+  [[-10, 36], [-9, 43], [-2, 44], [-5, 48], [0, 50], [5, 53], [8, 57], [5, 62], [15, 69], [28, 71], [40, 67], [45, 55], [40, 45], [30, 45], [26, 40], [20, 40], [15, 38], [10, 44], [3, 42]],
+  [[-6, 50], [2, 51], [-2, 56], [-5, 58], [-6, 55]],
+  [[-17, 15], [-16, 28], [-6, 36], [10, 37], [32, 31], [34, 28], [43, 12], [51, 12], [40, -2], [40, -15], [33, -26], [20, -35], [17, -29], [12, -15], [13, -5], [9, 4], [-8, 5], [-17, 12]],
+  [[26, 40], [36, 36], [35, 30], [44, 13], [58, 22], [67, 25], [73, 20], [78, 8], [81, 15], [91, 22], [98, 15], [104, 1], [109, 13], [110, 20], [122, 30], [122, 40], [130, 43], [141, 52], [160, 60], [180, 66], [180, 72], [140, 73], [110, 77], [80, 73], [60, 70], [45, 55], [40, 45]],
+  [[130, 31], [136, 34], [141, 38], [142, 45], [140, 41], [133, 34]],
+  [[95, 5], [106, -6], [116, -8], [120, -5], [110, -2], [104, 0]],
+  [[114, -22], [122, -18], [131, -12], [137, -12], [142, -11], [146, -19], [153, -26], [150, -37], [141, -38], [131, -31], [116, -35], [114, -28]]];
+const R = 0.46, ARCS = [];
+let globeEl, tilt, spin, homeRing, drag = null, aimYaw = null, lastTouch = 0;
+AFRAME.registerComponent('globe', {
+  init() {
+    tilt = new THREE.Group(); tilt.rotation.x = 0.33; this.el.object3D.add(tilt);
+    spin = new THREE.Group(); tilt.add(spin);
+    const c = document.createElement('canvas'); c.width = 360; c.height = 180;
+    const x = c.getContext('2d'); x.fillStyle = '#fff';
+    for (const poly of LAND) { x.beginPath(); poly.forEach(([lo, la], i) => x[i ? 'lineTo' : 'moveTo'](lo + 180, 90 - la)); x.closePath(); x.fill(); }
+    const px = x.getImageData(0, 0, 360, 180).data, pts = [];
+    for (let la = -80; la <= 84; la += 2.2) for (let lo = -180; lo < 180; lo += 2.2) {
+      if (px[((Math.round(90 - la)) * 360 + Math.round(lo + 180) % 360) * 4] < 128) continue;
+      if (Math.random() > Math.cos(la * D2R) + 0.2) continue;
+      const v = ll(la, lo, R * 1.004); pts.push(v.x, v.y, v.z);
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    spin.add(new THREE.Points(g, new THREE.PointsMaterial({color: 0x93c5fd, size: 0.011, transparent: true, opacity: 0.95})));
+    spin.add(new THREE.Mesh(new THREE.SphereGeometry(R, 48, 24), new THREE.MeshBasicMaterial({color: 0x0c1a33, transparent: true, opacity: 0.8})));
+    const lm = new THREE.LineBasicMaterial({color: 0x3b82f6, transparent: true, opacity: 0.18});
+    for (let la = -60; la <= 60; la += 30) { const v = []; for (let lo = -180; lo <= 180; lo += 6) v.push(ll(la, lo, R * 1.002)); spin.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(v), lm)); }
+    for (let lo = -180; lo < 180; lo += 30) { const v = []; for (let la = -90; la <= 90; la += 6) v.push(ll(la, lo, R * 1.002)); spin.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(v), lm)); }
+    tilt.add(new THREE.Mesh(new THREE.SphereGeometry(R * 1.1, 48, 24), new THREE.MeshBasicMaterial({color: 0x3b82f6, transparent: true, opacity: 0.07, side: THREE.BackSide, blending: THREE.AdditiveBlending, depthWrite: false})));
+    homeRing = new THREE.Mesh(new THREE.RingGeometry(0.012, 0.02, 32), new THREE.MeshBasicMaterial({color: 0x34d399, transparent: true, side: THREE.DoubleSide}));
+    const hp = ll(HOME[0], HOME[1], R * 1.01); homeRing.position.copy(hp); homeRing.lookAt(hp.clone().multiplyScalar(2)); spin.add(homeRing);
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.009, 12, 8), glow(0x34d399)); dot.position.copy(hp); spin.add(dot);
+    // agarrar: girar o tomar una línea
+    this.el.classList.add('clickable');
+    this.el.addEventListener('mousedown', e => startDrag(e.detail || {}));
+  },
+  tick(t, dt) {
+    if (drag) {
+      const d = drag.getDir(); if (d) {
+        const az = Math.atan2(d.x, -d.z), el = Math.asin(Math.max(-1, Math.min(1, d.y)));
+        const dy = (az - drag.az0) * 5, dp = (el - drag.el0) * -4;
+        if (Math.abs(dy) + Math.abs(dp) > 0.03) drag.moved = true;
+        spin.rotation.y = drag.yaw0 + dy; tilt.rotation.x = Math.max(-0.9, Math.min(1.2, drag.pitch0 + dp));
+      }
+      lastTouch = t;
+    } else if (aimYaw != null) {
+      let d = aimYaw - spin.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d));
+      spin.rotation.y += d * Math.min(1, dt * 0.004); tilt.rotation.x += (0.33 - tilt.rotation.x) * Math.min(1, dt * 0.003);
+      if (Math.abs(d) < 0.01) aimYaw = null;
+    } else if (t - lastTouch > 8000) spin.rotation.y += dt * 0.00006;
+    const s = 1 + (t % 1600) / 1600 * 2.5; homeRing.scale.set(s, s, s); homeRing.material.opacity = 1 - (t % 1600) / 1600;
+    for (let i = ARCS.length - 1; i >= 0; i--) {
+      const a = ARCS[i]; a.age += dt;
+      a.line.geometry.setDrawRange(0, Math.floor(Math.min(1, a.age / 900) * 49));
+      a.dot.position.copy(a.curve.getPoint((a.age % 2200) / 2200));
+      const on = S.insp === a.al || S.sel === a.al; a.line.material.linewidth = 1; a.dot.scale.setScalar(on ? 1.8 : 1); a.line.material.opacity = a.fade != null ? a.line.material.opacity : on ? 1 : 0.75;
+      if (a.fade != null) {
+        a.fade -= dt / 1500; a.line.material.opacity = Math.max(0, a.fade) * 0.9; a.dot.material.opacity = Math.max(0, a.fade);
+        if (a.fade <= 0) { spin.remove(a.line, a.dot, a.tube); a.line.geometry.dispose(); a.tube.geometry.dispose(); ARCS.splice(i, 1); }
+      }
+    }
+  }
+});
+function startDrag(det) {
+  const it = det.intersection;
+  let getDir = det.getDir;
+  if (!getDir && det.cursorEl) { const rc = det.cursorEl.components.raycaster; getDir = () => rc && rc.raycaster.ray.direction; }
+  if (!getDir) { const rc = scene.components.raycaster; getDir = () => rc.raycaster.ray.direction; }
+  const d0 = getDir(); if (!d0) return;
+  drag = {getDir, it, moved: false, yaw0: spin.rotation.y, pitch0: tilt.rotation.x, az0: Math.atan2(d0.x, -d0.z), el0: Math.asin(Math.max(-1, Math.min(1, d0.y)))};
+  const lc = cam.components['look-controls']; if (lc) drag.cam = [lc.yawObject.rotation.y, lc.pitchObject.rotation.x];
+  aimYaw = null; cam.setAttribute('look-controls', 'enabled', false);
+}
+function endDrag() {
+  if (!drag) return;
+  const d = drag; drag = null; cam.setAttribute('look-controls', 'enabled', true);
+  const lc = cam.components['look-controls']; if (lc && d.cam && !scene.is('vr-mode')) { lc.yawObject.rotation.y = d.cam[0]; lc.pitchObject.rotation.x = d.cam[1]; }
+  if (!d.moved && d.it) { const a = ARCS.find(a => a.tube === d.it.object || a.dot === d.it.object); if (a) inspect(a.al); }
+}
+addEventListener('mouseup', endDrag);
+['#ctlL', '#ctlR'].forEach(s => $(s).addEventListener('mouseup', endDrag));
+function addArc(al) {
+  const o = ll(al.org[1], al.org[2], R), h = ll(HOME[0], HOME[1], R), mid = o.clone().add(h).multiplyScalar(0.5);
+  mid.setLength(R + o.distanceTo(h) * 0.42);
+  const curve = new THREE.QuadraticBezierCurve3(o, mid, h), col = new THREE.Color(SEVC[sev(al.tp.lvl)]);
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(curve.getPoints(48)), new THREE.LineBasicMaterial({color: col, transparent: true, opacity: 0.8}));
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.014, 10, 8), new THREE.MeshBasicMaterial({color: col, transparent: true}));
+  const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.022, 6), new THREE.MeshBasicMaterial({transparent: true, opacity: 0, depthWrite: false}));
+  spin.add(line, dot, tube); ARCS.push({al, curve, line, dot, tube, age: 0});
+  while (ARCS.filter(a => a.fade == null).length > 14) ARCS.find(a => a.fade == null).fade = 1;
+}
+function endArc(al, ok) {
+  const a = ARCS.find(a => a.al === al); if (!a) return;
+  a.line.material.color.set(ok ? C.grn : C.dim); a.dot.material.color.set(ok ? C.grn : C.dim); a.fade = 1;
+}
+function faceOrigin(al) { if (!al || !al.org) return; const v = ll(al.org[1], al.org[2], 1); aimYaw = Math.atan2(-v.x, v.z); }
+function inspect(al) { S.insp = al; S.sel = al; S.fb = null; faceOrigin(al); beep(720, 0.08); nova.onSelect(al); refresh(); }
+
+/* ================= Rack físico: firewall, switch y servidores ================= */
+const UNITS = [];
+let rackG, fwLcd, packets = [];
+function buildRack() {
+  rackG = group('1.9 0 0.05', '0 -82 0');
+  const o = rackG.object3D;
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.95, 0.6), mat('#141820', {metalness: 0.6})); cab.position.set(0, 0.975, -0.3); o.add(cab);
+  const top = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.03, 0.62), glow(0x3b82f6, 0.8)); top.position.set(0, 1.96, -0.3); o.add(top);
+  const order = [7, 3, 0, 1, 2, 4, 5, 6];                                   // firewall arriba, luego servidores y equipos
+  let y = 1.8;
+  order.forEach((ai, k) => {
+    const h = ai === 7 ? 0.24 : 0.15; y -= h + 0.02;
+    const u = {ai, h, y: y + h / 2, slide: 0, flash: 0};
+    u.p = panel(rackG, 0.66, h, `0 ${(y + h / 2).toFixed(3)} 0.005`, (x, W, H) => drawUnit(x, W, H, u));
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.66, h - 0.01, 0.5), mat('#1c212c', {metalness: 0.7})); body.position.set(0, y + h / 2, -0.25); o.add(body); u.body = body;
+    UNITS.push(u);
+  });
+  panel(rackG, 0.9, 0.16, '0 2.15 0', (x, W, H) => { glass(x, W, H, C.sky, {glow: 10}); txt(x, 'CENTRO DE DATOS · EQUIPOS FÍSICOS', W / 2, 30, 26, C.sky, 800, 'center', HF); });
+}
+function drawUnit(x, W, H, u) {
+  const ag = AGENTS[u.ai], o = open().filter(a => a.ai === u.ai), hi = o.some(a => a.tp.lvl >= 12), iso = S.iso.has(u.ai), fw = u.ai === 7;
+  const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#2a3140'); g.addColorStop(1, '#161a22'); x.fillStyle = g; x.fillRect(0, 0, W, H);
+  x.strokeStyle = '#3a4357'; x.lineWidth = 3; x.strokeRect(2, 2, W - 4, H - 4);
+  for (const sx of [14, W - 26]) { x.fillStyle = '#0d1016'; x.beginPath(); x.arc(sx + 6, H / 2, 6, 0, 7); x.fill(); }
+  const col = iso ? C.org : hi ? C.red : o.length ? C.gold : C.grn;
+  const blink = u.flash > 0 ? (Math.floor(u.flash * 8) % 2 ? '#fff' : col) : col;
+  x.save(); x.shadowColor = col; x.shadowBlur = 14; x.fillStyle = blink; x.beginPath(); x.arc(52, 26, 8, 0, 7); x.fill(); x.restore();
+  txt(x, ag[0], 72, 12, 26, C.ink, 700, 'left', DF); txt(x, ag[1], 72, 40, 18, C.dim, 600, 'left', MONO);
+  if (fw) {                                                                  // pantalla LCD del firewall con las reglas
+    rr(x, 250, 12, W - 290, H - 24, 6); x.fillStyle = '#04120a'; x.fill(); x.strokeStyle = '#1f6f43'; x.stroke();
+    txt(x, 'REGLAS DE BLOQUEO', 262, 18, 15, '#4ade80', 700, 'left', MONO);
+    (S.rules.length ? S.rules.slice(0, 5) : ['(sin reglas)']).forEach((r, i) => txtFit(x, r, 262, 40 + i * 19, W - 315, 15, i === 0 && u.flash > 0 ? '#bbf7d0' : '#22c55e', 600, MONO));
+    for (let p = 0; p < 4; p++) { x.fillStyle = '#0b0d12'; x.fillRect(72 + p * 40, H - 46, 30, 24); x.fillStyle = p === 0 && u.flash > 0 ? C.red : C.grn; x.fillRect(74 + p * 40, H - 50, 8, 4); }
+    return;
+  }
+  for (let p = 0; p < 6; p++) {                                              // puertos de red
+    x.fillStyle = '#0b0d12'; x.fillRect(250 + p * 34, H / 2 - 12, 26, 24);
+    const link = !iso && p < 2; x.fillStyle = link ? (Math.random() < 0.5 ? C.grn : '#14532d') : '#3f1d1d'; x.fillRect(252 + p * 34, H / 2 - 16, 6, 4);
+  }
+  txt(x, iso ? 'AISLADO' : o.length ? `${o.length} alerta${o.length > 1 ? 's' : ''}` : 'OK', W - 36, 18, 22, col, 700, 'right', DF);
+}
+function sendPacket(fromWorld, toUnit, col, onHit) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(0.03, 12, 8), glow(col)); m.position.copy(fromWorld); world.object3D.add(m);
+  const to = new THREE.Vector3(); toUnit.p.el.object3D.getWorldPosition(to);
+  packets.push({m, from: fromWorld.clone(), to, t: 0, onHit});
+}
+function homeWorld() { const v = new THREE.Vector3(); homeRing.getWorldPosition(v); return v; }
+
+/* ================= NOVA: asistente de IA táctica ================= */
+/* Personalidad: eficiente y precisa, leal al analista (lo trata como comandante), ingenio seco y con iniciativa. */
+/* Voz: frases grabadas de antemano (carpeta voz/, voz es-MX de Windows) porque el navegador del Quest no trae voz;
+   si falta alguna frase y el navegador sí tiene voz (escritorio), se usa la del navegador */
+const vkey = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const vhash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16).padStart(8, '0'); };
+const speechText = s => s.replace(/[⚠✔✖“”…]/g, '').replace(/\s*\([^)]*\)/g, '').replace(/Alerta #\d+:\s*/g, '').replace(/#\d+/g, 'esta alerta')
+  .replace(/\b\d+\.\d+\.\d+\.\d+\b/g, 'esa IP').replace(/\bIA\b/g, 'I A');
+const speechChunks = s => speechText(s).split(/(?<=[.!?:;])\s+/).map(c => c.trim()).filter(c => vkey(c));
+const voice = {
+  on: true, v: null, clips: null, cur: null, queue: [], playing: false,
+  async load() { try { this.clips = await (await fetch('voz/index.json', {cache: 'no-cache'})).json(); } catch (e) { this.clips = {}; } refresh(); },
+  pick() {
+    const vs = window.speechSynthesis ? speechSynthesis.getVoices() : [];
+    const es = vs.filter(v => /^es/i.test(v.lang)), fem = /female|mujer|dalia|paulina|sabina|hilda|helena|laura|elvira|elena|monica|mónica|lupe|camila/i;
+    this.v = es.find(v => /MX/i.test(v.lang) && fem.test(v.name)) || es.find(v => fem.test(v.name)) || es.find(v => /MX/i.test(v.lang)) || es[0] || null;
+  },
+  ok() { return !!window.speechSynthesis || !!(this.clips && Object.keys(this.clips).length); },
+  stop() { this.queue = []; if (this.cur) { this.cur.pause(); this.cur = null; } this.playing = false; if (window.speechSynthesis) speechSynthesis.cancel(); },
+  speaking() { return this.playing || !!(window.speechSynthesis && speechSynthesis.speaking); },
+  speak(s) {
+    if (!this.on || !ac) return;
+    this.stop();
+    const ch = speechChunks(s), ids = ch.map(c => vhash(vkey(c))), have = this.clips && ids.every(h => this.clips[h]);
+    if (have || !window.speechSynthesis) { this.queue = ids.filter(h => this.clips && this.clips[h]); this.next(); return; }
+    const u = new SpeechSynthesisUtterance(speechText(s)); if (!this.v) this.pick();
+    if (this.v) u.voice = this.v; u.lang = this.v ? this.v.lang : 'es-MX'; u.rate = 1.04; u.pitch = 1.08; u.volume = 0.9;
+    speechSynthesis.speak(u);
+  },
+  next() {
+    const h = this.queue.shift(); if (!h) { this.playing = false; this.cur = null; return; }
+    const a = new Audio('voz/' + h + '.mp3'); this.cur = a; this.playing = true;
+    a.onended = a.onerror = () => { if (this.cur === a) this.next(); };
+    a.play().catch(() => { if (this.cur === a) { this.playing = false; this.cur = null; } });
+  }
+};
+if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => voice.pick();
+let pickOne = a => a[rnd(a.length)];
+const nova = {
+  q: [], cur: null, shown: 0, talk: 0, lastSay: 0, rec: null, fix: null,
+  say(s, kind) { if (this.cur && this.cur.s === s) return; this.q.push({s, kind: kind || 'info'}); if (this.q.length > 3) this.q.shift(); },
+  next() {
+    this.cur = this.q.shift() || null; this.shown = 0;
+    if (this.cur) { this.talk = 1; this.lastSay = performance.now(); beep(this.cur.kind === 'warn' ? 520 : 880, 0.06, 'sine', 0.03, this.cur.kind === 'warn' ? 400 : 1200); voice.speak(this.cur.s); }
+  },
+  onSpawn(a) {
+    if (a.tp.lvl < 12) return;
+    this.say(`${pickOne(['Comandante, tenemos compañía.', 'Alerta crítica.', 'Esto no me gusta.'])} ${a.tp.d} en ${AGENTS[a.ai][0]}. Mi recomendación: ${ACT[a.tp.ok]}.`, 'warn');
+  },
+  onSelect(a) {
+    this.rec = a;
+    this.say(`Alerta #${a.id}: ${ACT[a.tp.ok]}, con ${a.tp.conf}% de confianza. ${a.tp.why}${a.tp.lvl >= 15 ? ' Y si me permites: yo no esperaría.' : ''}`);
+  },
+  onAct(a, i, ok) {
+    if (ok) {
+      if (Math.random() < 0.55) this.say(pickOne(['Contenido. Limpio y rápido, así me gusta.', 'Correcto. Siguiente objetivo: lo que siga en rojo.',
+        'Bien leído, comandante. El atacante tendrá que buscarse otro pasatiempo.', 'Hecho. Anoto el patrón por si vuelve a intentarlo.']), 'ok');
+      this.fix = null;
+    } else {
+      this.fix = {a, i};
+      this.say(`Comandante, una observación sobre #${a.id}: elegiste ${ACT[i]}, pero lo indicado era ${ACT[a.tp.ok]}. ${a.tp.why} Si quieres, lo corrijo yo. No se lo diré a nadie.`, 'warn');
+    }
+  },
+  tips: ['Regla rápida: las IP de Internet se bloquean; los equipos infectados se aíslan.',
+    'Antes de decidir, lee el contexto amarillo. La mitad de los sustos son mantenimiento.',
+    'Prioriza magenta y rojo. Lo azul puede esperar; los atacantes no.',
+    'Toma una línea del globo y te digo qué es y de dónde viene. Sin cargo extra.',
+    'Escalar no es rendirse: es pedir refuerzos con datos. Los buenos analistas lo hacen.',
+    'Si activas el piloto automático, me encargo de lo de nivel bajo y medio. Tú quédate con lo interesante.',
+    'Sugerencia: si un mismo equipo se repite en las alertas, probablemente ya está comprometido.']
+};
+
+/* ---- Avatar holográfico con modelo humano real (.glb / .vrm) ---- */
+const AV_DEFAULT = 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r164/examples/models/gltf/Michelle.glb';
+const AV_HEAD = 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r164/examples/models/gltf/facecap.glb';
+const AV_NOVA = 'nova/nova.fbx';                                                 // Microsoft Rocketbox Female_Adult_05 (licencia MIT, ver nova/LICENSE-Rocketbox.md)
+const AV = {cur: null, loading: false, yaw: 0, U: {uTime: {value: 0}, uFade: {value: new THREE.Vector2(0.7, 0.78)}}, BUST: 0.5, BASE: 0.69};
+function holoSkin(src) {                                                         // Fresnel + escaneo + núcleo semitransparente; conserva el detalle de la textura original
+  const map = src && src.map || null;
+  return new THREE.ShaderMaterial({
+    uniforms: {uTime: AV.U.uTime, uFade: AV.U.uFade, uMap: {value: map}, uHasMap: {value: map ? 1 : 0},
+      uBase: {value: new THREE.Color(0x2f7bff)}, uRim: {value: new THREE.Color(0x8ff3ff)}},
+    vertexShader: `
+      #include <common>
+      #include <morphtarget_pars_vertex>
+      #include <skinning_pars_vertex>
+      varying vec3 vN; varying vec3 vV; varying vec2 vUv; varying float vY;
+      void main() {
+        #include <beginnormal_vertex>
+        #include <morphnormal_vertex>
+        #include <skinbase_vertex>
+        #include <skinnormal_vertex>
+        #include <defaultnormal_vertex>
+        #include <begin_vertex>
+        #include <morphtarget_vertex>
+        #include <skinning_vertex>
+        #include <project_vertex>
+        vN = normalize(transformedNormal); vV = -mvPosition.xyz; vUv = uv;
+        vY = (modelMatrix * vec4(transformed, 1.0)).y;
+      }`,
+    fragmentShader: `
+      uniform float uTime; uniform vec2 uFade; uniform sampler2D uMap; uniform float uHasMap; uniform vec3 uBase; uniform vec3 uRim;
+      varying vec3 vN; varying vec3 vV; varying vec2 vUv; varying float vY;
+      void main() {
+        float lum = 0.55;
+        if (uHasMap > 0.5) { vec4 tx = texture2D(uMap, vUv); if (tx.a < 0.35) discard; lum = dot(tx.rgb, vec3(0.299, 0.587, 0.114)); }
+        float f = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.0);
+        float scan = 0.9 + 0.1 * sin(vY * 1100.0 - uTime * 5.0);
+        float band = smoothstep(0.025, 0.0, abs(fract(vY * 1.4 - uTime * 0.22) - 0.5));
+        float fade = smoothstep(uFade.x, uFade.y, vY);
+        float flick = 0.94 + 0.06 * sin(uTime * 41.0) * sin(uTime * 7.0);
+        float hair = uHasMap > 0.5 ? smoothstep(0.2, 0.05, lum) : 0.0;                 // zonas oscuras = cabello: tono violeta
+        vec3 skin = uBase * (0.02 + 1.05 * pow(lum, 1.35)) + vec3(0.6, 0.8, 1.0) * pow(lum, 3.0) * 0.45;
+        vec3 hairC = vec3(0.32, 0.24, 0.9) * (0.18 + 3.0 * lum);
+        vec3 c = mix(skin, hairC, hair * 0.85) + uRim * f * 1.1 + uRim * band * 0.3;
+        gl_FragColor = vec4(c * scan * fade * flick, 1.0);
+      }`,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: true
+  });
+}
+const BONES = {
+  head: ['head'], neck: ['neck', 'neck01'], chest: ['spine2', 'upperchest', 'chest', 'spine03', 'spine1'],
+  lArm: ['leftarm', 'leftupperarm', 'upperarml', 'lupperarm'], lFore: ['leftforearm', 'leftlowerarm', 'lowerarml', 'lforearm', 'forearml'], lHand: ['lefthand', 'handl', 'lhand'],
+  rArm: ['rightarm', 'rightupperarm', 'upperarmr', 'rupperarm'], rFore: ['rightforearm', 'rightlowerarm', 'lowerarmr', 'rforearm', 'forearmr'], rHand: ['righthand', 'handr', 'rhand']};
+const VRMB = {head: 'head', neck: 'neck', chest: 'upperChest', lArm: 'leftUpperArm', lFore: 'leftLowerArm', lHand: 'leftHand', rArm: 'rightUpperArm', rFore: 'rightLowerArm', rHand: 'rightHand'};
+function findBones(root, vrm) {
+  const b = {};
+  if (vrm) { for (const k in VRMB) b[k] = vrm.humanoid.getNormalizedBoneNode(VRMB[k]) || (k === 'chest' ? vrm.humanoid.getNormalizedBoneNode('chest') : null); return b; }
+  const all = []; root.traverse(o => { if (o.isBone) all.push(o); });
+  const pool = all.length ? all : (() => { const a = []; root.traverse(o => a.push(o)); return a; })();
+  const norm = o => o.name.toLowerCase().replace(/mixamorig:?/, '').replace(/[^a-z0-9]/g, '').replace(/^bip0\d/, '');
+  for (const k in BONES) for (const n of BONES[k]) { const o = pool.find(o => norm(o) === n); if (o) { b[k] = o; break; } }
+  return b;
+}
+const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3();
+function setWorldDelta(bone, rest, qDelta) {                                     // gira un hueso en coordenadas del mundo, sin importar el esqueleto
+  bone.quaternion.copy(rest);
+  bone.parent.getWorldQuaternion(_q1);
+  _q2.copy(_q1).multiply(rest).premultiply(qDelta);
+  bone.quaternion.copy(_q1.invert().multiply(_q2));
+  bone.updateMatrixWorld(true);
+}
+function aimBone(bone, child, dirWorld) {
+  if (!bone || !child) return;
+  bone.getWorldPosition(_v1); child.getWorldPosition(_v2);
+  const cur = _v2.sub(_v1).normalize(), q = new THREE.Quaternion().setFromUnitVectors(cur, dirWorld.clone().normalize());
+  setWorldDelta(bone, bone.quaternion.clone(), q);
+}
+let VRMmod = null, bloomOn = true;
+async function loadAvatar(src, label) {
+  if (AV.loading) return; AV.loading = true;
+  nova.say(`Cargando mi forma holográfica${label ? ' (' + label + ')' : ''}…`);
+  try {
+    const loader = THREE.GLTFLoader ? new THREE.GLTFLoader() : new (await import('three/addons/loaders/GLTFLoader.js')).GLTFLoader();
+    if (!VRMmod) { try { VRMmod = await import('@pixiv/three-vrm'); } catch (e) { console.warn('VRM no disponible', e); } }
+    if (VRMmod) loader.register(p => new VRMmod.VRMLoaderPlugin(p));
+    try {                                                                        // modelos comprimidos (meshopt, Draco, KTX2)
+      const [{MeshoptDecoder}, {DRACOLoader}, {KTX2Loader}] = await Promise.all([import('three/addons/libs/meshopt_decoder.module.js'), import('three/addons/loaders/DRACOLoader.js'), import('three/addons/loaders/KTX2Loader.js')]);
+      loader.setMeshoptDecoder(MeshoptDecoder);
+      loader.setDRACOLoader(new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/'));
+      AV.ktx2 = AV.ktx2 || new KTX2Loader().setTranscoderPath('https://cdn.jsdelivr.net/npm/three@0.164.0/examples/jsm/libs/basis/').detectSupport(scene.renderer);
+      loader.setKTX2Loader(AV.ktx2);
+    } catch (e) { console.warn('Sin decodificadores', e); }
+    let gltf;
+    if (/\.fbx($|\?)/i.test(label || src)) {                                    // FBX (p. ej. Rocketbox): las texturas .tga se cambian por versiones ligeras
+      const {FBXLoader} = await import('three/addons/loaders/FBXLoader.js');
+      const man = new THREE.LoadingManager(), dir = src.replace(/[^/]*$/, '');
+      man.setURLModifier(u => { const n = u.split(/[\\/]/).pop(); if (!/\.tga$/i.test(n)) return u;
+        return /_color\.tga$/i.test(n) ? dir + n.replace(/opacity_color\.tga$/i, 'opacity_color.png').replace(/\.tga$/i, '.jpg') : 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='; });
+      man.addHandler(/\.tga$/i, new THREE.TextureLoader(man));
+      const obj = await new FBXLoader(man).loadAsync(src); gltf = {scene: obj, userData: {}};
+    } else gltf = await loader.loadAsync(src);
+    const vrm = gltf.userData && gltf.userData.vrm;
+    if (vrm && VRMmod) { VRMmod.VRMUtils.removeUnnecessaryVertices(gltf.scene); VRMmod.VRMUtils.rotateVRM0(vrm); }
+    const root = vrm ? vrm.scene : gltf.scene;
+    if (AV.cur) { AV.cur.wrap.removeFromParent(); AV.cur.wrap.traverse(o => { if (o.isMesh) { o.geometry.dispose(); [].concat(o.material).forEach(m => m.dispose()); } }); AV.cur = null; }
+    const morphs = [];
+    root.traverse(o => {
+      if (!o.isMesh) return;
+      o.material = Array.isArray(o.material) ? o.material.map(holoSkin) : holoSkin(o.material);
+      o.frustumCulled = false;
+      if (o.morphTargetDictionary) morphs.push(o);
+    });
+    const wrap = new THREE.Group(); wrap.add(root); wrap.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(root, true), H = box.max.y - box.min.y, b0 = findBones(root, vrm), headOnly = !b0.lArm && !b0.rArm;
+    const s = headOnly ? AV.BUST * 0.62 / H : AV.BUST / (0.32 * H);
+    wrap.scale.setScalar(s);
+    if (headOnly) { const ctr = box.getCenter(new THREE.Vector3()); root.position.sub(ctr); wrap.position.set(0, AV.BASE + 0.04 + H * s / 2, 0); }
+    else wrap.position.set(-(box.min.x + box.max.x) / 2 * s, AV.BASE + AV.BUST - box.max.y * s, -(box.min.z + box.max.z) / 2 * s);
+    novaG.object3D.add(wrap); wrap.updateMatrixWorld(true);
+    const b = headOnly ? {} : b0, qn = novaG.object3D.getWorldQuaternion(new THREE.Quaternion());
+    const dir = (x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(qn);
+    aimBone(b.lArm, b.lFore, dir(0.3, -1, 0.04)); aimBone(b.lFore, b.lHand, dir(0.12, -1, 0.3));          // brazos relajados (no en T)
+    aimBone(b.rArm, b.rFore, dir(-0.3, -1, 0.04)); aimBone(b.rFore, b.rHand, dir(-0.12, -1, 0.3));
+    const rest = {}; for (const k of ['chest', 'neck', 'head']) if (b[k]) rest[k] = b[k].quaternion.clone();
+    const pick = re => { for (const m of morphs) for (const n in m.morphTargetDictionary) if (re.test(n)) return {m, i: m.morphTargetDictionary[n]}; return null; };
+    const all = re => { const r = []; for (const m of morphs) for (const n in m.morphTargetDictionary) if (re.test(n)) r.push({m, i: m.morphTargetDictionary[n], n}); return r; };
+    let blinks = all(/eyeblink_?(left|right|l|r)$/i); if (!blinks.length) blinks = all(/blink/i).slice(0, 2);
+    const visemes = all(/VI_\d+_(aa|E|I|O|U|PP|FF|DD|SS|CH|nn)$/);
+    const smiles = all(/mouthsmile/i).length ? all(/mouthsmile/i) : all(/smile/i);
+    AV.cur = {wrap, vrm, b, rest, mouth: pick(/jawopen|mouthopen|viseme_?aa|^aa$|mouth_?a$|v_aa/i), blinks, smiles, smile: 0, headOnly, visemes, vis: null, visT: 0, visW: {},
+      soft: [[all(/eyewide_?(left|right)$/i), 0.14], [all(/browouterup_?(left|right)$/i), 0.12], [all(/browinnerup$/i), 0.06]], cheeks: all(/cheeksquint_?(left|right)$/i)};
+    AV.U.uFade.value.set(AV.BASE + 0.01, AV.BASE + (headOnly ? 0.05 : 0.09));
+    nova.say(pickOne(['Forma holográfica estable. ¿Me extrañaste, comandante?', 'Proyección lista. Sigo vigilando la red.', 'Ya estoy aquí. Ni un paquete se nos escapa.']), 'ok');
+  } catch (e) {
+    console.warn('No se pudo cargar el avatar', e);
+    nova.say('No pude cargar ese modelo. Prueba con un archivo .glb o .vrm de un humanoide con esqueleto.', 'warn');
+  }
+  AV.loading = false;
+}
+function updateAvatar(t, dt, talking) {
+  AV.U.uTime.value = t / 1000;
+  const c = AV.cur; if (!c) return;
+  const qn = novaG.object3D.getWorldQuaternion(_q2.clone()), up = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3(1, 0, 0).applyQuaternion(qn);
+  if (c.b.chest && c.rest.chest) setWorldDelta(c.b.chest, c.rest.chest, new THREE.Quaternion().setFromAxisAngle(right, Math.sin(t * 0.0016) * 0.022));
+  const hn = c.b.head || (c.headOnly ? c.wrap : null);
+  if (hn) {
+    hn.getWorldPosition(_v1); cam.object3D.getWorldPosition(_v2);
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(qn), to = _v2.sub(_v1); to.y = 0;
+    let want = Math.atan2(fwd.clone().cross(to).y, fwd.dot(to)); want = Math.max(-0.6, Math.min(0.6, want));
+    AV.yaw += (want - AV.yaw) * Math.min(1, dt * 2.2);
+    const nod = Math.sin(t * 0.0011) * 0.03 + (talking ? Math.sin(t * 0.008) * 0.025 : 0), tilt = Math.sin(t * 0.0007) * 0.04;
+    const q = new THREE.Quaternion().setFromAxisAngle(up, AV.yaw * 0.4).multiply(new THREE.Quaternion().setFromAxisAngle(right, nod * 0.4));
+    if (c.b.neck && c.rest.neck) setWorldDelta(c.b.neck, c.rest.neck, q);
+    const fwdW = new THREE.Vector3(0, 0, 1).applyQuaternion(qn);
+    const qh = new THREE.Quaternion().setFromAxisAngle(up, AV.yaw * 0.6).multiply(new THREE.Quaternion().setFromAxisAngle(right, nod * 0.6)).multiply(new THREE.Quaternion().setFromAxisAngle(fwdW, tilt));
+    if (c.headOnly) c.wrap.rotation.set(nod * 0.8, AV.yaw * 0.8, tilt); else setWorldDelta(c.b.head, c.rest.head, qh);
+  }
+  const blink = (t % 4200) < 140 ? 1 : 0, mouth = talking ? 0.25 + 0.55 * Math.abs(Math.sin(t * 0.018)) * Math.abs(Math.sin(t * 0.0047 + 1)) : 0;
+  if (c.vrm) { const em = c.vrm.expressionManager; if (em) { em.setValue('blink', blink); em.setValue('aa', mouth); } c.vrm.update(dt); }
+  else {
+    c.blinks.forEach(k => k.m.morphTargetInfluences[k.i] = blink);
+    if (c.visemes.length) {                                                      // labios: alterna visemas mientras habla
+      c.visT -= dt; if (c.visT <= 0) { c.vis = talking ? c.visemes[rnd(c.visemes.length)] : null; c.visT = 0.07 + Math.random() * 0.08; }
+      c.visemes.forEach(k => { const w = (c.visW[k.n] || 0) + ((c.vis === k ? 0.85 : 0) - (c.visW[k.n] || 0)) * Math.min(1, dt * 14); c.visW[k.n] = w; k.m.morphTargetInfluences[k.i] = w; });
+      if (c.mouth) c.mouth.m.morphTargetInfluences[c.mouth.i] = mouth * 0.25;
+    } else if (c.mouth) c.mouth.m.morphTargetInfluences[c.mouth.i] = mouth;
+    const want = nova.cur && nova.cur.kind === 'ok' ? 0.55 : nova.cur && nova.cur.kind === 'warn' ? 0 : 0.18; c.smile += (want - c.smile) * Math.min(1, dt * 3);
+    c.smiles.forEach(k => k.m.morphTargetInfluences[k.i] = c.smile);
+    c.soft.forEach(([ks, v]) => ks.forEach(k => k.m.morphTargetInfluences[k.i] = blink ? 0 : v));                // expresión de reposo amable
+    c.cheeks.forEach(k => k.m.morphTargetInfluences[k.i] = c.smile * 0.45);
+  }
+}
+/* Resplandor real (UnrealBloomPass) en escritorio; en el visor se omite para cuidar los cuadros por segundo */
+async function setupBloom() {
+  try {
+    const [{EffectComposer}, {RenderPass}, {UnrealBloomPass}, {OutputPass}] = await Promise.all([
+      import('three/addons/postprocessing/EffectComposer.js'), import('three/addons/postprocessing/RenderPass.js'),
+      import('three/addons/postprocessing/UnrealBloomPass.js'), import('three/addons/postprocessing/OutputPass.js')]);
+    const r = scene.renderer, comp = new EffectComposer(r), rp = new RenderPass(scene.object3D, scene.camera);
+    const sz = r.getSize(new THREE.Vector2());
+    comp.addPass(rp); comp.addPass(new UnrealBloomPass(new THREE.Vector2(sz.x / 2, sz.y / 2), 0.5, 0.45, 0.72)); comp.addPass(new OutputPass());
+    const fit = () => { const s = r.getSize(new THREE.Vector2()); comp.setPixelRatio(r.getPixelRatio()); comp.setSize(s.x, s.y); };
+    fit(); addEventListener('resize', () => setTimeout(fit, 50));
+    const orig = r.render.bind(r), cur = new THREE.Vector2(), last = {x: 0, y: 0, pr: 0}; let busy = false;
+    r.render = (s, c) => {
+      if (busy || !bloomOn || r.xr.isPresenting || s !== scene.object3D) return orig(s, c);
+      r.getSize(cur); if (cur.x !== last.x || cur.y !== last.y || r.getPixelRatio() !== last.pr) { fit(); last.x = cur.x; last.y = cur.y; last.pr = r.getPixelRatio(); }
+      busy = true; try { rp.camera = c; comp.render(); } catch (e) { bloomOn = false; console.warn(e); orig(s, c); } finally { busy = false; }
+    };
+  } catch (e) { console.warn('Sin bloom', e); }
+}
+/* Guardar el avatar que suba el usuario (IndexedDB) */
+const idb = (mode, fn) => new Promise((res, rej) => {
+  const r = indexedDB.open('centinela', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('kv');
+  r.onsuccess = () => { const tx = r.result.transaction('kv', mode), q = fn(tx.objectStore('kv')); tx.oncomplete = () => res(q && q.result); tx.onerror = () => rej(tx.error); };
+  r.onerror = () => rej(r.error);
+});
+async function startAvatar() {
+  try { const saved = await idb('readonly', s => s.get('avatar')); if (saved && saved.blob) return loadAvatar(URL.createObjectURL(saved.blob), saved.name); } catch (e) {}
+  const qp = new URLSearchParams(location.search).get('avatar'); if (qp) return loadAvatar(qp === 'cabeza' ? AV_HEAD : qp === 'cuerpo' ? AV_DEFAULT : qp, qp);
+  for (const f of ['avatar.vrm', 'avatar.glb']) { try { const r = await fetch(f, {method: 'HEAD'}); if (r.ok) return loadAvatar(f, f); } catch (e) {} }
+  loadAvatar(AV_NOVA, 'nova.fbx');
+}
+function avatarUI() {
+  const bar = document.createElement('div'); bar.id = 'avbar';
+  bar.innerHTML = '<label class="avb">Cargar avatar (.glb / .vrm / .fbx)<input type="file" accept=".glb,.vrm,.gltf,.fbx" hidden></label><button class="avb" id="avdef">Avatar por defecto</button><button class="avb" id="avcam">Ver a NOVA (N)</button><button class="avb" id="avexit" style="border-color:#f43f5e">Salir</button>';
+  document.body.appendChild(bar);
+  bar.querySelector('input').addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return; startAudio();
+    try { await idb('readwrite', s => s.put({blob: f, name: f.name}, 'avatar')); } catch (err) {}
+    loadAvatar(URL.createObjectURL(f), f.name); e.target.value = '';
+  });
+  bar.querySelector('#avdef').addEventListener('click', async () => { try { await idb('readwrite', s => s.delete('avatar')); } catch (e) {} loadAvatar(AV_NOVA, 'nova.fbx'); });
+  bar.querySelector('#avcam').addEventListener('click', toggleNovaCam);
+  bar.querySelector('#avexit').addEventListener('click', () => salir());
+  addEventListener('keydown', e => { if (e.code === 'KeyN' && !e.repeat) toggleNovaCam(); });
+  scene.addEventListener('enter-vr', () => bar.style.display = 'none');
+  scene.addEventListener('exit-vr', () => bar.style.display = '');
+}
+let novaCam = false;
+function toggleNovaCam() {                                                       // plano medio de NOVA en escritorio
+  if (scene.is('vr-mode')) return;
+  novaCam = !novaCam;
+  const rig = $('#rig').object3D, lc = cam.components['look-controls'];
+  if (novaCam) { const p = novaG.object3D.position, a = novaG.object3D.rotation.y; rig.position.set(p.x + Math.sin(a) * 0.55, AV.BASE + AV.BUST * 0.9 - 1.6, p.z + Math.cos(a) * 0.55); if (lc) { lc.yawObject.rotation.y = a; lc.pitchObject.rotation.x = -0.16; } }
+  else { rig.position.set(0, 0, 0); if (lc) { lc.yawObject.rotation.y = 0; lc.pitchObject.rotation.x = 0; } }
+}
+
+let novaG;
+function buildNova() {
+  novaG = group('-0.85 0 -1.55', '0 28 0');
+  const o = novaG.object3D;
+  /* consola y emisor */
+  const metal = mat('#262c36', {metalness: 0.75, roughness: 0.4}), dark = mat('#161a21', {metalness: 0.6});
+  const top = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.045, 0.5), metal); top.position.y = 0.6; o.add(top);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.58, 0.4), dark); body.position.y = 0.29; o.add(body);
+  for (const z of [0.251, -0.251]) { const strip = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.006, 0.004), glow(0x38bdf8)); strip.position.set(0, 0.6, z); o.add(strip); }
+  for (const x of [-0.2, 0.2]) { const pan = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.08), new THREE.MeshBasicMaterial({map: canvasTex(128, 64, (c, W, H) => {
+    c.fillStyle = '#04121f'; c.fillRect(0, 0, W, H); c.strokeStyle = '#22d3ee'; c.lineWidth = 2;
+    c.beginPath(); for (let i = 0; i < W; i += 4) c.lineTo(i, H / 2 + Math.sin(i * 0.2) * 10 * Math.random()); c.stroke();
+    c.fillStyle = '#38bdf8'; for (let i = 0; i < 6; i++) c.fillRect(8 + i * 18, H - 14, 12, 6); })}));
+    pan.position.set(x, 0.624, 0.12); pan.rotation.x = -Math.PI / 2 + 0.25; o.add(pan); }
+  const puck = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.105, 0.035, 40), metal); puck.position.y = 0.64; o.add(puck);
+  for (let i = 0; i < 4; i++) { const a = i / 4 * Math.PI * 2 + Math.PI / 4, n = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.02), dark);
+    n.position.set(Math.sin(a) * 0.1, 0.64, Math.cos(a) * 0.1); n.rotation.y = a; o.add(n); }
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(0.07, 40), new THREE.MeshBasicMaterial({color: 0xa5f3fc})); disc.rotation.x = -Math.PI / 2; disc.position.y = 0.6585; o.add(disc);
+  const ringE = new THREE.Mesh(new THREE.RingGeometry(0.072, 0.085, 40), glow(0x38bdf8, 0.9)); ringE.rotation.x = -Math.PI / 2; ringE.position.y = 0.659; o.add(ringE);
+  const beamTex = canvasTex(16, 128, (c, W, H) => { const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(125,211,252,1)'); c.fillStyle = g; c.fillRect(0, 0, W, H); });
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.068, 0.2, 40, 1, true),
+    new THREE.MeshBasicMaterial({map: beamTex, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending}));
+  beam.position.y = 0.66 + 0.1; o.add(beam); novaG.beam = beam;
+  const mn = 110, mp = new Float32Array(mn * 3);
+  for (let i = 0; i < mn; i++) { const r = 0.05 + Math.random() * 0.2, a = Math.random() * 7; mp.set([Math.cos(a) * r, 0.66 + Math.random() * 0.62, Math.sin(a) * r], i * 3); }
+  const mg = new THREE.BufferGeometry(); mg.setAttribute('position', new THREE.BufferAttribute(mp, 3));
+  novaG.motes = new THREE.Points(mg, new THREE.PointsMaterial({color: 0x9be7ff, size: 0.0035, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false}));
+  o.add(novaG.motes);
+
+  UI.bubble = panel(novaG, 0.66, 0.36, '0 1.66 0', (x, W, H) => {
+    const c = nova.cur, col = !c ? C.sky : c.kind === 'warn' ? C.org : c.kind === 'ok' ? C.grn : C.sky;
+    glass(x, W, H, col, {glow: 20, r: 20});
+    txt(x, 'NOVA · IA TÁCTICA', 26, 22, 20, col, 800, 'left', HF);
+    txt(x, S.auto ? 'PILOTO AUTOMÁTICO' : 'EN LÍNEA', W - 26, 24, 15, S.auto ? C.gold : C.grn, 700, 'right', HF);
+    const s = c ? c.s.slice(0, Math.floor(nova.shown)) : 'NOVA en línea. Vigilo la red contigo, comandante: te aviso de lo crítico, te recomiendo qué hacer y corrijo si algo se tuerce.';
+    wrap(x, s, 26, 58, W - 52, 20, C.ink, 500, F, 6);
+    x.fillStyle = col; x.beginPath(); x.moveTo(W / 2 - 14, H - 10); x.lineTo(W / 2, H + 4); x.lineTo(W / 2 + 14, H - 10); x.fill();
+  });
+  UI.novaBtns = [
+    ['Aplicar', () => { const a = S.sel; if (a && a.st === 'open') act(a.tp.ok, 'ia'); else nova.say('Primero elige una alerta abierta. Leo mentes de atacantes, no de comandantes.'); }, () => S.sel && S.sel.st === 'open', C.sky],
+    ['Corregir', () => correct(), () => !!nova.fix, C.org],
+    ['Piloto', () => { S.auto = !S.auto; nova.say(S.auto ? 'Piloto automático activado. Yo me encargo de lo de nivel bajo y medio; lo crítico es tuyo.' : 'Piloto automático apagado. Vuelves a tener el mando completo.', 'ok'); refresh(); }, () => true, C.gold],
+    ['Voz', () => { voice.on = !voice.on; if (!voice.on) voice.stop(); else nova.say('Voz activada. Prometo no hablar durante tus reuniones.', 'ok'); refresh(); }, () => voice.ok(), C.cy]
+  ];
+  const why = ['Primero elige una alerta abierta. Leo mentes de atacantes, no de comandantes.', 'No hay nada que corregir por ahora. Vas muy bien, comandante.', '', 'Este navegador no tiene voz y no encontré mis grabaciones.'];
+  UI.novaBtns = UI.novaBtns.map(([l, fn, en, col], i) => panel(novaG, 0.2, 0.1, `${(-0.315 + i * 0.21).toFixed(3)} 1.41 0.02`, (x, W, H, p) => {
+    const dis = !en(); pill(x, W, H, dis ? '#64748b' : col, p.hover, i === 2 ? (S.auto ? 'Piloto ON' : 'Piloto OFF') : i === 3 ? (voice.on ? 'Voz ON' : 'Voz OFF') : l, 19);
+    if (dis) { x.fillStyle = 'rgba(11,14,20,.35)'; rr(x, 8, 8, W - 16, H - 16, (H - 16) / 2); x.fill(); }
+  }, () => { if (en()) fn(); else { nova.say(why[i], 'info'); beep(330, 0.08); } }));
+  avatarUI(); startAvatar(); setupBloom(); voice.load();
+}
+function correct() {
+  const f = nova.fix; if (!f) return;
+  const a = f.a, ok = a.tp.ok;
+  if (f.i === 1 && ok !== 1 && !S.alerts.some(b => b !== a && b.act === 1 && b.ai === a.ai)) { S.iso.delete(a.ai); }
+  if (f.i === 0 && a.tp.ext && ok !== 0) { S.blocked = S.blocked.filter(ip => ip !== a.src); S.rules = S.rules.filter(r => !r.includes(a.src)); }
+  applyEffect(a, ok);
+  a.act = ok; a.st = ok === 3 ? 'esc' : 'done'; a.fixed = true; S.fixed++;
+  nova.fix = null; nova.say(`Listo: cambié #${a.id} a “${ACT[ok]}”. ${ok === 1 ? AGENTS[a.ai][0] + ' quedó aislado.' : ok === 0 ? 'La IP quedó bloqueada en el firewall.' : ok === 2 ? 'Lo cerré como falso positivo y deshice el cambio anterior.' : 'Se escaló al nivel 2 y deshice el cambio anterior.'}`, 'ok');
+  beep(523, 0.1); setTimeout(() => beep(784, 0.15), 100); refresh();
+}
+
+/* ================= Paneles ================= */
+const UI = {};
+function build() {
+  world.setAttribute('stage', '');
+  globeEl = group('0 1.42 -2.35'); globeEl.setAttribute('globe', '');
+  $('#alarm').setAttribute('pulse', '');
+
+  const top = group('0 2.28 -2.55');
+  UI.kpi = panel(top, 2.5, 0.42, '0 0 0', (x, W, H) => {
+    glass(x, W, H, C.sky);
+    txt(x, 'CENTINELA 3D', 40, 34, 42, C.sky, 800, 'left', HF, C.blue);
+    txt(x, 'Centro de monitoreo · Grupo Café Nube', 40, 92, 22, C.dim, 600);
+    txt(x, (S.paused ? 'PAUSADO · ' : 'TURNO NOCTURNO · ') + simTime(), 40, 134, 30, S.paused ? C.gold : C.ink, 700, 'left', DF);
+    txt(x, `IA: ${S.ai} atendidas · ${S.fixed} corregidas`, 40, 182, 20, C.gold, 600);
+    const o = open(), crit = o.filter(a => a.tp.lvl >= 12).length;
+    const tiles = [['Abiertas', o.length, o.length > 10 ? C.org : C.ink], ['Críticas', crit, crit ? C.red : C.grn], ['Atendidas', S.done, C.ink]];
+    tiles.forEach(([l, v, col], i) => { const X = 560 + i * 170;
+      rr(x, X, 34, 156, 180, 14); x.fillStyle = 'rgba(10,13,19,.7)'; x.fill(); x.strokeStyle = 'rgba(96,165,250,.25)'; x.lineWidth = 2; x.stroke();
+      txt(x, String(v), X + 78, 62, 64, col, 700, 'center', DF); txt(x, l, X + 78, 150, 20, C.dim, 600, 'center'); });
+    const prec = S.done ? S.ok / S.done : 0, risk = Math.min(1, (crit * 2 + o.length * 0.3) / 12);
+    gauge(x, 1150, 106, 58, prec, prec < 0.7 && S.done ? C.org : C.grn, 'Precisión', S.done ? Math.round(prec * 100) + '%' : '—');
+    gauge(x, 1310, 106, 58, risk, risk > 0.6 ? C.red : risk > 0.3 ? C.org : C.sky, 'Riesgo', Math.round(risk * 100) + '%');
+    const bx = 1410, bw = 9, mx = Math.max(4, ...S.hist.map(h => h[0] + h[1] + h[2] + h[3]));
+    S.hist.forEach((h, i) => { let yy = 200; h.forEach((v, s) => { if (!v) return; const hh = v / mx * 150; x.fillStyle = SEVC[s]; x.fillRect(bx + i * bw, yy - hh, bw - 2, hh); yy -= hh; }); });
+    txt(x, 'Actividad', bx + 108, 210, 18, C.dim, 600, 'center');
+  });
+
+  /* Alertas en vivo */
+  const fd = group('-1.95 1.4 -1.35', '0 58 0');
+  UI.feedHead = panel(fd, 1.3, 0.2, '0 0.64 0', (x, W, H) => {
+    glass(x, W, H, C.sky, {glow: 10});
+    txt(x, 'ALERTAS EN VIVO', 30, 26, 32, C.sky, 800, 'left', HF);
+    txt(x, 'Datos simulados con formato Wazuh', 30, 70, 19, C.dim, 600);
+    badge(x, open().length + ' abiertas', W - 200, 34, open().length > 10 ? C.org : C.sky, 22);
+  });
+  UI.rows = [];
+  for (let i = 0; i < 7; i++) {
+    UI.rows.push(panel(fd, 1.3, 0.135, `0 ${(0.45 - i * 0.15).toFixed(3)} 0`, (x, W, H, p) => {
+      const a = open()[i];
+      if (!a) { rr(x, 10, 8, W - 20, H - 16, 14); x.strokeStyle = 'rgba(96,165,250,.12)'; x.lineWidth = 2; x.stroke(); return; }
+      const col = SEVC[sev(a.tp.lvl)], on = S.sel === a;
+      glass(x, W, H, col, {r: 14, m: 6, glow: on ? 30 : p.hover ? 22 : 6, line: on ? 1 : p.hover ? 0.8 : 0.4, lw: on ? 5 : 2.5, a: on ? 0.95 : 0.85});
+      rr(x, 16, 14, 10, H - 28, 5); x.fillStyle = col; x.fill();
+      txt(x, String(a.tp.lvl), 68, 12, 42, col, 700, 'center', DF);
+      txtFit(x, a.tp.d, 110, 12, W - 130, 24, C.ink, 700);
+      txtFit(x, `${AGENTS[a.ai][0]} · ${a.tp.ext ? a.src + ' · ' + a.org[0] : 'interno'} · ${a.time}`, 110, 46, W - 130, 18, C.dim, 500, MONO);
+    }, () => { const a = open()[i]; if (!a) return; S.sel = a; S.insp = a.tp.ext ? a : null; S.fb = null; faceOrigin(a); beep(660, 0.08); nova.onSelect(a); refresh(); }));
+  }
+  UI.more = panel(fd, 1.3, 0.08, '0 -0.6 0', (x, W) => {
+    const n = open().length - 7;
+    txt(x, n > 0 ? `+ ${n} alertas más en la cola` : 'Clic en una alerta para investigarla', W / 2, 12, 20, n > 0 ? C.org : C.dim, 600, 'center');
+  });
+
+  /* Investigación y respuesta */
+  const dt = group('1.95 1.4 -1.35', '0 -58 0');
+  UI.det = panel(dt, 1.3, 0.8, '0 0.3 0', (x, W, H) => {
+    const a = S.sel;
+    if (!a) {
+      glass(x, W, H, C.sky, {glow: 10});
+      txt(x, 'INVESTIGACIÓN', 36, 34, 32, C.sky, 800, 'left', HF);
+      wrap(x, 'Elige una alerta de la izquierda o toma una línea de ataque del globo. Aquí verás el equipo afectado, el origen, el tipo de malware y la técnica MITRE ATT&CK.', 36, 100, W - 72, 26, C.ink, 500);
+      wrap(x, 'Bloquear IP: ataques desde Internet (lo verás en el firewall físico). Aislar equipo: un equipo infectado. Falso positivo: actividad legítima. Escalar: dudoso.', 36, 290, W - 72, 22, C.dim, 500);
+      return;
+    }
+    const col = SEVC[sev(a.tp.lvl)];
+    glass(x, W, H, col, {glow: 26});
+    const bx = 36 + badge(x, `NIVEL ${a.tp.lvl} · ${SEVN[sev(a.tp.lvl)].toUpperCase()}`, 36, 30, col, 22);
+    const st = a.st === 'open' ? ['ABIERTA', C.sky] : a.st === 'esc' ? ['ESCALADA', C.mag] : ['CERRADA', C.grn];
+    badge(x, st[0] + (a.fixed ? ' · CORREGIDA' : ''), bx + 14, 30, st[1], 22);
+    txt(x, '#' + a.id, W - 36, 34, 26, C.dim, 700, 'right', DF);
+    let y = wrap(x, a.tp.d, 36, 92, W - 72, 31, C.ink, 800, HF, 2) + 6;
+    const ag = AGENTS[a.ai];
+    const kv = [['Equipo', `${ag[0]} · ${ag[1]} · ${ag[2]}${S.iso.has(a.ai) ? ' · AISLADO' : ''}`],
+      ['Origen', a.tp.ext ? `${a.src} · ${a.org[0]}${S.blocked.includes(a.src) ? ' · BLOQUEADA' : ''}` : 'Interno: actividad dentro del mismo equipo'],
+      ['Amenaza', a.tp.mal], ['Cómo', a.tp.vec], ['MITRE', `${a.tp.m[0]} · ${a.tp.m[1]} · regla ${a.tp.rule} · ${a.time}`]];
+    for (const [k, v] of kv) { txt(x, k, 36, y, 21, C.sky, 700); txtFit(x, v, 160, y, W - 196, 21, C.ink, 500); y += 36; }
+    if (a.tp.note) { y += 4; rr(x, 30, y - 6, W - 60, 60, 12); x.fillStyle = 'rgba(250,204,21,.1)'; x.fill(); wrap(x, 'Contexto: ' + a.tp.note, 46, y + 2, W - 92, 20, C.gold, 600, F, 2); }
+  });
+  UI.btn = ACT.map((label, i) => panel(dt, 0.63, 0.15, `${i % 2 ? 0.33 : -0.33} ${i < 2 ? -0.2 : -0.37} 0`, (x, W, H, p) => {
+    pill(x, W, H, ACTC[i], p.hover, label, 28, !S.sel || S.sel.st !== 'open');
+  }, () => act(i)));
+  UI.fb = panel(dt, 1.3, 0.24, '0 -0.6 0', (x, W, H) => {
+    const f = S.fb;
+    if (!f) { txt(x, 'Cada decisión suma a tu precisión. NOVA te avisa si algo no cuadra.', W / 2, 50, 21, C.dim, 600, 'center'); return; }
+    const col = f.ok ? C.grn : C.org;
+    glass(x, W, H, col, {glow: 18, r: 16});
+    txt(x, (f.by === 'ia' ? 'NOVA aplicó: ' : '') + (f.ok ? `✔ Bien: ${ACT[f.i]}` : `✖ La mejor respuesta era: ${ACT[f.a.tp.ok]}`), 30, 22, 26, col, 800, 'left', HF);
+    wrap(x, f.a.tp.why, 30, 62, W - 60, 21, C.ink, 500, F, 3);
+  });
+
+  /* Inspector de ataque (al tomar una línea del globo) */
+  const ins = group('0.72 2.0 -2.15', '0 -12 0');
+  UI.insp = panel(ins, 0.7, 0.44, '0 0 0', (x, W, H) => {
+    const a = S.insp; if (!a) return;
+    const col = SEVC[sev(a.tp.lvl)];
+    glass(x, W, H, col, {glow: 24, r: 16});
+    txt(x, 'LÍNEA DE ATAQUE', 24, 20, 18, col, 800, 'left', HF);
+    txt(x, a.st === 'open' ? 'ACTIVA' : 'CONTENIDA', W - 24, 20, 16, a.st === 'open' ? C.red : C.grn, 800, 'right', HF);
+    wrap(x, a.tp.mal, 24, 50, W - 48, 24, C.ink, 800, HF, 2);
+    txtFit(x, `${a.org[0]} → Ciudad de México`, 24, 118, W - 48, 19, C.sky, 600);
+    txtFit(x, `IP ${a.src} → ${AGENTS[a.ai][0]}`, 24, 146, W - 48, 18, C.dim, 600, MONO);
+    wrap(x, a.tp.vec, 24, 176, W - 48, 17, C.dim, 500, F, 2);
+    txt(x, `${a.tp.m[0]} · ${a.tp.m[1]}`, 24, H - 40, 17, C.gold, 600);
+  }, () => { S.insp = null; refresh(); });
+
+  /* Equipos y tácticas (izquierda) */
+  const eq = group('-2.3 1.42 0.15', '0 84 0');
+  UI.agents = panel(eq, 1.2, 1.3, '0 0 0', (x, W, H) => {
+    glass(x, W, H, C.sky, {glow: 12});
+    txt(x, 'EQUIPOS MONITOREADOS', 34, 30, 30, C.sky, 800, 'left', HF);
+    const o = open();
+    AGENTS.forEach((g, i) => {
+      const y = 86 + i * 58, n = o.filter(a => a.ai === i), hi = n.some(a => a.tp.lvl >= 12), iso = S.iso.has(i);
+      const col = iso ? C.org : hi ? C.red : n.length ? C.gold : C.grn;
+      x.save(); x.shadowColor = col; x.shadowBlur = 12; x.beginPath(); x.arc(52, y + 20, 9, 0, 7); x.fillStyle = col; x.fill(); x.restore();
+      txt(x, g[0], 76, y, 26, C.ink, 700, 'left', DF); txt(x, `${g[1]} · ${g[2]}`, 76, y + 30, 16, C.dim, 500);
+      txt(x, iso ? 'AISLADO' : n.length ? `${n.length} alerta${n.length > 1 ? 's' : ''}` : 'Normal', W - 34, y + 10, 22, col, 700, 'right', DF);
+    });
+    let y = 86 + 8 * 58 + 6;
+    x.strokeStyle = 'rgba(96,165,250,.25)'; x.beginPath(); x.moveTo(34, y); x.lineTo(W - 34, y); x.stroke();
+    txt(x, 'TÁCTICAS MITRE ATT&CK', 34, y + 14, 22, C.sky, 800, 'left', HF);
+    const tac = Object.entries(S.mitre).sort((a, b) => b[1] - a[1]).slice(0, 4), tm = Math.max(1, ...tac.map(t => t[1]));
+    tac.forEach(([n, v], i) => { const yy = y + 50 + i * 30; txtFit(x, n, 34, yy, 250, 18, C.ink, 600);
+      const w = (W - 400) * v / tm; rr(x, 300, yy + 2, Math.max(8, w), 18, 5); x.fillStyle = C.blue; x.fill(); txt(x, String(v), 312 + w, yy, 18, C.ink, 700, 'left', DF); });
+    txt(x, `IPs bloqueadas: ${S.blocked.length}`, 34, H - 50, 20, C.dim, 600);
+  });
+
+  buildRack(); buildNova();
+
+  const ctl = group('0 0.6 -1.5', '-35 0 0');
+  UI.pause = panel(ctl, 0.3, 0.11, '-0.48 0 0', (x, W, H, p) => pill(x, W, H, C.gold, p.hover, S.paused ? 'Reanudar' : 'Pausar', 20), () => { S.paused = !S.paused; refresh(); });
+  UI.reset = panel(ctl, 0.3, 0.11, '-0.16 0 0', (x, W, H, p) => pill(x, W, H, C.sky, p.hover, 'Nuevo turno', 20),
+    () => { ARCS.forEach(a => { if (a.fade == null) a.fade = 1; }); fresh(); nova.fix = null; for (let i = 0; i < 4; i++) spawn(true); nova.say('Turno nuevo, comandante. Café en mano y empecemos por lo crítico.'); refresh(); });
+  UI.layout = panel(ctl, 0.3, 0.11, '0.16 0 0', (x, W, H, p) => pill(x, W, H, '#a78bfa', p.hover, 'Reacomodar', 20),
+    () => { resetLayout(); nova.say('Todo de vuelta en su lugar original, comandante.', 'ok'); });
+  UI.exit = panel(ctl, 0.3, 0.11, '0.48 0 0', (x, W, H, p) => pill(x, W, H, C.red, p.hover, 'Salir', 20), () => salir());
+
+  /* todo se puede acomodar: barrita de agarre debajo de cada bloque */
+  movable(top, 'kpi', -0.26, 0.5);
+  movable(fd, 'alertas', -0.7, 0.4);
+  movable(dt, 'investigacion', -0.78, 0.4);
+  movable(ins, 'inspector', -0.27, 0.25);
+  movable(eq, 'equipos', -0.7, 0.4);
+  movable(rackG, 'rack', 2.28, 0.4);
+  movable(novaG, 'nova', 1.88, 0.3);
+  movable(ctl, 'controles', -0.1, 0.4);
+  movable(globeEl, 'globo', -0.62, 0.35, () => { const p = globeEl.object3D.position; tower.position.set(p.x, 0, p.z); tower.visible = p.y < 1.9 && p.y > 1; });
+}
+
+/* ================= Acomodar: barrita de agarre (gatillo, pellizco o clic) o botón lateral del control ================= */
+const MOV = [], GRABS = [];
+let LAYOUT = {}; try { LAYOUT = JSON.parse(localStorage.getItem('centinela.layout') || '{}'); } catch (e) {}
+const _gm = new THREE.Matrix4(), _gp = new THREE.Vector3(), _gq = new THREE.Quaternion(), _gs = new THREE.Vector3(), _ge = new THREE.Euler(0, 0, 0, 'YXZ'), _gt = new THREE.Vector3();
+const barTex = canvasTex(256, 32, (x, W, H) => { rr(x, 2, 4, W - 4, H - 8, (H - 8) / 2); x.fillStyle = '#fff'; x.fill(); });
+function movable(g, key, hy, w, onMove) {
+  const o = g.object3D, hp = g._home[0].split(/\s+/).map(Number), hr = g._home[1].split(/\s+/).map(Number);
+  const it = {g, o, key, onMove, home: [new THREE.Vector3(hp[0], hp[1], hp[2]), THREE.MathUtils.degToRad(hr[1] || 0)]};
+  const h = document.createElement('a-entity'); h.classList.add('clickable'); g.appendChild(h);
+  const bar = new THREE.Mesh(new THREE.PlaneGeometry(w, 0.032), new THREE.MeshBasicMaterial({map: barTex, color: 0x9fb4d8, transparent: true, opacity: 0.5, depthWrite: false}));
+  bar.position.y = hy; h.setObject3D('mesh', bar); it.bar = bar; h.grabItem = it;
+  h.addEventListener('mouseenter', () => { bar.material.opacity = 1; bar.material.color.set(0x60a5fa); });
+  h.addEventListener('mouseleave', () => { if (!it.held) { bar.material.opacity = 0.5; bar.material.color.set(0x9fb4d8); } });
+  ['mouseenter', 'mouseleave', 'click', 'mouseup'].forEach(n => h.addEventListener(n, e => e.stopPropagation()));
+  h.addEventListener('mousedown', e => { e.stopPropagation(); const c = e.detail && e.detail.cursorEl; if (!c) return;
+    const rc = c.components.raycaster; beginGrab(it, () => rc.raycaster.ray, c === scene ? 'mouse' : c); });
+  const restore = () => { const L = LAYOUT[key]; if (L && L.every(Number.isFinite)) { o.position.set(L[0], L[1], L[2]); o.rotation.y = L[3]; } if (onMove) onMove(); };
+  MOV.push(it); if (g.hasLoaded) restore(); else g.addEventListener('loaded', restore, {once: true});
+  return it;
+}
+function rayMatrix(ray, m) { _gt.copy(ray.origin).add(ray.direction); return m.lookAt(ray.origin, _gt, THREE.Object3D.DEFAULT_UP).setPosition(ray.origin); }
+function beginGrab(it, getRay, src) {
+  if (GRABS.some(g => g.it === it || g.src === src)) return;
+  const ray = getRay(); if (!ray) return;
+  it.o.updateMatrixWorld(true);
+  const off = rayMatrix(ray, new THREE.Matrix4()).invert().multiply(it.o.matrixWorld);
+  GRABS.push({it, getRay, src, off, rx: it.o.rotation.x, rz: it.o.rotation.z}); it.held = true;
+  it.bar.material.opacity = 1; it.bar.material.color.set(0x60a5fa);
+  if (src === 'mouse') cam.setAttribute('look-controls', 'enabled', false);
+  buzz(src, 0.3, 30); beep(520, 0.05);
+}
+function endGrab(src) {
+  for (let i = GRABS.length - 1; i >= 0; i--) { const g = GRABS[i]; if (g.src !== src) continue;
+    GRABS.splice(i, 1); g.it.held = false; g.it.bar.material.opacity = 0.5; g.it.bar.material.color.set(0x9fb4d8);
+    const o = g.it.o; LAYOUT[g.it.key] = [o.position.x, o.position.y, o.position.z, o.rotation.y];
+    try { localStorage.setItem('centinela.layout', JSON.stringify(LAYOUT)); } catch (e) {}
+    if (src === 'mouse') cam.setAttribute('look-controls', 'enabled', true);
+    buzz(src, 0.2, 20); }
+}
+function tickGrabs(dt) {
+  for (const g of GRABS) {
+    const ray = g.getRay(); if (!ray) continue;
+    const st = g.src && g.src.stickY || 0;                                         // joystick: acercar / alejar
+    if (Math.abs(st) > 0.2) { const d = _gt.setFromMatrixPosition(g.off).length(), nd = Math.max(0.35, Math.min(6, d - st * dt * 2)); const p = _gt.setFromMatrixPosition(g.off).multiplyScalar(nd / Math.max(d, 0.01)); g.off.setPosition(p); }
+    rayMatrix(ray, _gm).multiply(g.off);
+    const par = g.it.o.parent; par.updateMatrixWorld(true);
+    _gm.premultiply(new THREE.Matrix4().copy(par.matrixWorld).invert()).decompose(_gp, _gq, _gs);
+    _ge.setFromQuaternion(_gq, 'YXZ');
+    g.it.o.position.copy(_gp); g.it.o.rotation.set(g.rx, _ge.y, g.rz);
+    if (g.it.onMove) g.it.onMove();
+  }
+}
+function resetLayout() {
+  GRABS.length = 0; LAYOUT = {}; try { localStorage.removeItem('centinela.layout'); } catch (e) {}
+  MOV.forEach(it => { it.o.position.copy(it.home[0]); it.o.rotation.y = it.home[1]; if (it.onMove) it.onMove(); });
+}
+function buzz(src, v, ms) { try { const gp = src && src.components && src.components['tracked-controls'] && src.components['tracked-controls'].controller && src.components['tracked-controls'].controller.gamepad;
+  if (gp && gp.hapticActuators && gp.hapticActuators[0]) gp.hapticActuators[0].pulse(v, ms); } catch (e) {} }
+addEventListener('mouseup', () => endGrab('mouse'));
+['#ctlL', '#ctlR'].forEach(s => { const c = $(s), rc = () => c.components.raycaster && c.components.raycaster.raycaster.ray;
+  c.addEventListener('triggerup', () => endGrab(c)); c.addEventListener('gripup', () => endGrab(c));
+  c.addEventListener('thumbstickmoved', e => { c.stickY = e.detail.y; });
+  ['bbuttondown', 'ybuttondown'].forEach(n => c.addEventListener(n, () => salir()));   // salida de emergencia: botón B / Y
+  c.addEventListener('gripdown', () => {                                         // botón lateral: agarra el bloque al que apuntas
+    const ray = rc(); if (!ray) return; const r = new THREE.Raycaster(ray.origin, ray.direction, 0, 9);
+    const h = r.intersectObjects(MOV.map(it => it.o), true).find(h => h.object.visible); if (!h) return;
+    let o = h.object; while (o && !MOV.some(it => it.o === o)) o = o.parent;
+    const it = MOV.find(it => it.o === o); if (it) beginGrab(it, rc, c); });
+});
+
+/* ================= Salir ================= */
+function salir() {
+  S.paused = true; voice.stop(); refresh();
+  const s = scene.xrSession; if (s) s.end().catch(() => {});
+  $('#bye').style.display = 'grid';
+}
+$('#byeBack').addEventListener('click', () => { $('#bye').style.display = 'none'; S.paused = false; refresh(); });
+$('#byeClose').addEventListener('click', () => { window.close(); setTimeout(() => { if (history.length > 1) history.back(); else $('#bye p').textContent = 'Ya puedes cerrar esta pestaña.'; }, 250); });
+const refresh = () => Object.values(P).forEach(p => p.redraw());
+
+/* ================= Lógica ================= */
+function spawn(quiet) {
+  for (let k = 0; k < 12; k++) {
+    const tp = T[rnd(T.length)], ai = tp.ag[rnd(tp.ag.length)];
+    if (!tp.ext && S.iso.has(ai)) continue;
+    const a = {id: ++S.seq, tp, ai, st: 'open', born: performance.now(), time: simTime(), src: tp.ext ? extIP() : AGENTS[ai][1], org: tp.ext ? ORIG[rnd(ORIG.length)] : null};
+    S.alerts.unshift(a); S.hist[23][sev(tp.lvl)]++; S.mitre[tp.m[1]] = (S.mitre[tp.m[1]] || 0) + 1;
+    if (a.tp.ext && spin) addArc(a);
+    const u = UNITS.find(u => u.ai === ai); if (u) u.flash = 1.2;
+    if (!quiet) { nova.onSpawn(a); if (tp.lvl >= 12) { beep(880, 0.12, 'square', 0.03); setTimeout(() => beep(660, 0.15, 'square', 0.03), 140); } }
+    return a;
+  }
+}
+function applyEffect(a, i) {
+  const fwU = UNITS.find(u => u.ai === 7), agU = UNITS.find(u => u.ai === a.ai);
+  if (i === 0 && a.tp.ext && !S.blocked.includes(a.src)) {
+    S.blocked.unshift(a.src); S.rules.unshift(`DENY ${a.src}  ${a.tp.m[1]}`);
+    sendPacket(homeWorld(), fwU, C.red, () => { fwU.flash = 2; beep(200, 0.2, 'square', 0.04); burst(fwU); });
+  }
+  if (i === 1) { S.iso.add(a.ai); if (agU) { agU.flash = 1.5; agU.slide = 0.12; } }
+}
+function burst(u) {
+  const p = new THREE.Vector3(); u.p.el.object3D.getWorldPosition(p);
+  for (let i = 0; i < 12; i++) { const m = new THREE.Mesh(new THREE.TetrahedronGeometry(0.015), glow(0xf43f5e, 1)); m.position.copy(p); world.object3D.add(m);
+    packets.push({m, v: new THREE.Vector3((Math.random() - 0.5) * 1.2, Math.random(), (Math.random() - 0.5) * 1.2), life: 0.6, shard: true}); }
+}
+function act(i, by) {
+  const a = S.sel; if (!a || a.st !== 'open') return;
+  const ok = i === a.tp.ok;
+  a.st = i === 3 ? 'esc' : 'done'; a.act = i;
+  S.done++; if (ok) S.ok++; if (by === 'ia') S.ai++; S.rt += (performance.now() - a.born) / 1000;
+  applyEffect(a, i);
+  S.fb = {ok, a, i, by}; endArc(a, ok);
+  if (by !== 'ia') nova.onAct(a, i, ok); else nova.say(`Apliqué “${ACT[i]}” a #${a.id}. ${a.tp.why}`, 'ok');
+  if (ok) { beep(523, 0.12); setTimeout(() => beep(784, 0.18), 110); } else beep(140, 0.4, 'sawtooth', 0.04);
+  refresh();
+}
+function autopilot() {
+  const a = open().filter(a => a.tp.lvl < 12).pop(); if (!a) return;
+  const keep = S.sel; S.sel = a; act(a.tp.ok, 'ia'); if (keep && keep !== a) S.sel = keep;
+}
+AFRAME.registerComponent('pulse', {
+  tick(t) { const l = this.el.getObject3D('light'); if (!l) return; l.intensity = open().some(a => a.tp.lvl >= 12) ? 0.25 + 0.8 * Math.abs(Math.sin(t * 0.003)) : 0; }
+});
+let lastSpawn = 0, lastBin = 0, lastClock = 0, lastAuto = 0, lastTip = 0, lastUnits = 0;
+AFRAME.registerComponent('soc-loop', {
+  tick(t, dtm) {
+    if (!UI.kpi) return;
+    const dt = dtm / 1000, now = performance.now();
+    tickGrabs(Math.min(0.05, dt));
+    // NOVA: escribir mensaje, cara y movimiento
+    if (!nova.cur || (nova.shown >= nova.cur.s.length && now - nova.lastSay > 5500 + nova.cur.s.length * 30)) { if (nova.q.length) { nova.next(); } else if (nova.cur && now - nova.lastSay > 9000) { nova.cur = null; UI.bubble.redraw(); } }
+    if (nova.cur && nova.shown < nova.cur.s.length) { nova.shown += dt * 45; UI.bubble.redraw(); } else nova.talk = 0;
+    updateAvatar(t, dt, nova.talk > 0 || (voice.on && voice.speaking()));
+    { const p = novaG.motes.geometry.attributes.position; for (let i = 0; i < p.count; i++) { let y = p.getY(i) + dt * (0.04 + (i % 5) * 0.015); if (y > 1.28) y = 0.66; p.setY(i, y); } p.needsUpdate = true; }
+    novaG.beam.material.opacity = 0.42 + 0.1 * Math.sin(t * 0.004);
+    UNITS.forEach(u => { if (u.flash > 0) u.flash -= dt; u.body.position.z = -0.25 + u.slide; u.p.el.object3D.position.z = 0.005 + u.slide; });
+    if (t - lastUnits > 400) { lastUnits = t; UNITS.forEach(u => u.p.redraw()); UI.novaBtns.forEach(b => b.redraw()); }
+    // paquetes y chispas
+    packets = packets.filter(p => {
+      if (p.shard) { p.life -= dt; p.m.position.addScaledVector(p.v, dt); p.v.y -= 2 * dt; p.m.material.opacity = p.life / 0.6; if (p.life <= 0) p.m.removeFromParent(); return p.life > 0; }
+      p.t += dt / 1.1; const k = Math.min(1, p.t); p.m.position.lerpVectors(p.from, p.to, k); p.m.position.y += Math.sin(k * Math.PI) * 0.5;
+      if (k >= 1) { p.m.removeFromParent(); p.onHit && p.onHit(); return false; } return true;
+    });
+    if (S.paused) { lastSpawn = t; return; }
+    if (t - lastBin > 10000) { lastBin = t; S.hist.shift(); S.hist.push([0, 0, 0, 0]); }
+    if (S.auto && t - lastAuto > 4000) { lastAuto = t; autopilot(); }
+    if (!nova.cur && !nova.q.length && now - lastTip > 25000 && now - nova.lastSay > 15000) { lastTip = now; nova.say(nova.tips[rnd(nova.tips.length)]); }
+    if (t - lastSpawn > 6500 + Math.random() * 3000 && open().length < 25) { lastSpawn = t; spawn(); refresh(); }
+    else if (t - lastClock > 1000) { lastClock = t; UI.kpi.redraw(); }
+  }
+});
+
+/* ================= Manos: apunta, pellizca y arrastra ================= */
+AFRAME.registerComponent('hand-pointer', {
+  init() {
+    this.rc = new THREE.Raycaster(); this.rc.far = 9;
+    this.lines = new Map(); this.hov = new Map(); this.hit = new Map(); this.dirs = new Map();
+    this.m = new THREE.Matrix4(); this.sc = new THREE.Matrix4();
+    this.o = new THREE.Vector3(); this.d = new THREE.Vector3(); this.q = new THREE.Quaternion(); this.s = new THREE.Vector3();
+    this.rig = $('#rig').object3D;
+    this.rays = new Map();
+    this.onStart = e => { const src = e.inputSource; if (!src.hand) return; const el = this.hov.get(src);
+      if (el && el.grabItem) beginGrab(el.grabItem, () => this.rays.get(src), src);
+      else if (el === globeEl) startDrag({intersection: this.hit.get(src), getDir: () => this.dirs.get(src)}); };
+    this.onEnd = e => { if (!e.inputSource.hand) return; endGrab(e.inputSource); if (drag) endDrag(); };
+    this.onSelect = e => { const src = e.inputSource; if (!src.hand) return; const el = this.hov.get(src); if (el && el !== globeEl) el.emit('click'); };
+    this.el.addEventListener('enter-vr', () => { const s = this.el.xrSession; if (!s) return;
+      s.addEventListener('select', this.onSelect); s.addEventListener('selectstart', this.onStart); s.addEventListener('selectend', this.onEnd); });
+  },
+  tick() {
+    const sc = this.el, s = sc.xrSession, frame = s && (sc.frame || sc.renderer.xr.getFrame());
+    this.lines.forEach(l => l.visible = false);
+    if (!frame) return;
+    const ref = sc.renderer.xr.getReferenceSpace();
+    const objs = [...document.querySelectorAll('.clickable')].map(e => e.object3D);
+    for (const src of s.inputSources) {
+      if (!src.hand) continue;
+      const pose = frame.getPose(src.targetRaySpace, ref);
+      if (!pose) continue;
+      this.m.fromArray(pose.transform.matrix).premultiply(this.rig.matrixWorld);
+      this.m.decompose(this.o, this.q, this.s);
+      const dir = this.d.set(0, 0, -1).applyQuaternion(this.q); this.dirs.set(src, dir.clone());
+      this.rays.set(src, new THREE.Ray(this.o.clone(), dir.clone()));
+      this.rc.set(this.o, dir);
+      const h = this.rc.intersectObjects(objs, true)[0];
+      let o = h && h.object; while (o && !o.el) o = o.parent;
+      const el = o ? o.el : null, prev = this.hov.get(src);
+      if (prev !== el) { if (prev) prev.emit('mouseleave'); if (el) el.emit('mouseenter'); this.hov.set(src, el); }
+      this.hit.set(src, h);
+      let line = this.lines.get(src);
+      if (!line) { line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]), new THREE.LineBasicMaterial({color: 0x60a5fa}));
+        line.matrixAutoUpdate = false; this.rig.add(line); this.lines.set(src, line); }
+      line.matrix.fromArray(pose.transform.matrix).multiply(this.sc.makeScale(1, 1, h ? h.distance : 1.2));
+      line.matrixWorldNeedsUpdate = true; line.visible = true;
+    }
+  }
+});
+
+/* ================= Arranque ================= */
+const hint = $('#hint');
+scene.addEventListener('enter-vr', () => { hint.style.display = 'none'; if (scene.is('ar-mode')) { AR.forEach(m => m.visible = false); scene.object3D.fog = null; } });
+scene.addEventListener('exit-vr', () => { hint.style.display = ''; AR.forEach(m => m.visible = true); scene.setAttribute('fog', 'type:exponential;color:#0b0e14;density:0.05'); });
+function ready() {
+  $('#load').remove();
+  build();
+  setTimeout(() => { for (let i = 0; i < 4; i++) spawn(true); nova.say('NOVA en línea, comandante. Hay alertas abiertas: empieza por las rojas. Arrastra el globo para girarlo y toca una línea para ver qué ataque es.'); refresh(); }, 300);
+  scene.setAttribute('hand-pointer', '');
+  scene.setAttribute('soc-loop', '');
+}
+if (scene.hasLoaded) ready(); else scene.addEventListener('loaded', ready);
+function voiceLines() {                                                          // todas las frases que NOVA puede decir (para grabarlas)
+  const out = new Set(), add = s => speechChunks(s).forEach(c => out.add(c)), say0 = nova.say, pick0 = pickOne, rnd0 = Math.random, fix0 = nova.fix, rec0 = nova.rec;
+  const lits = s => [...s.matchAll(/'((?:[^'\\]|\\.)*)'/g)].map(m => m[1].replace(/\\'/g, "'"));
+  const code = [...document.scripts].map(s => s.textContent).join('\n');
+  for (const m of code.matchAll(/\.say\(/g)) { const seg = code.slice(m.index, m.index + 500).split(/\);|\), '|\)\)/)[0]; if (!seg.includes('`')) lits(seg).filter(s => s.length > 6 && !/^(ok|warn|info)$/.test(s)).forEach(add); }
+  for (const m of code.matchAll(/(pickOne\(\[|tips: \[|why = \[)([\s\S]*?)\]/g)) lits(m[2]).forEach(add);
+  try {
+    nova.say = s => add(s); Math.random = () => 0;
+    for (let k = 0; k < 4; k++) { pickOne = a => a[k % a.length];
+      T.forEach(tp => tp.ag.forEach(ai => nova.onSpawn({id: 1, tp, ai}))); nova.onAct({id: 1, tp: T[0]}, T[0].ok, true); }
+    T.forEach(tp => { nova.onSelect({id: 1, tp, ai: tp.ag[0]}); for (let i = 0; i < 4; i++) if (i !== tp.ok) nova.onAct({id: 1, tp, ai: tp.ag[0]}, i, false);
+      add(`Apliqué “${ACT[tp.ok]}” a #1. ${tp.why}`); });
+    ACT.forEach((a, ok) => add(`Listo: cambié #1 a “${a}”.`));
+    AGENTS.forEach(g => add(g[0] + ' quedó aislado.'));
+    ['La IP quedó bloqueada en el firewall.', 'Lo cerré como falso positivo y deshice el cambio anterior.', 'Se escaló al nivel 2 y deshice el cambio anterior.', 'Cargando mi forma holográfica (x)…'].forEach(add);
+  } finally { nova.say = say0; pickOne = pick0; Math.random = rnd0; nova.fix = fix0; nova.rec = rec0; }
+  return [...out].map(c => ({id: vhash(vkey(c)), text: c}));
+}
+window.centinela = {voiceLines, voice, voiceMissing: () => voiceLines().filter(l => !(voice.clips || {})[l.id]).map(l => l.text), bloom: v => { bloomOn = v; }, avatar: () => AV.cur, state: () => S, spawn: () => { spawn(); refresh(); }, act, select: i => { S.sel = open()[i]; refresh(); }, inspect, nova, correct, arcs: ARCS};
+if (document.fonts) Promise.all([document.fonts.load('800 40px "Exo 2"'), document.fonts.load('700 40px Rajdhani')]).then(() => refresh()).catch(() => {});
+}
+</script>
+</body>
+</html>
