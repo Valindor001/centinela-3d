@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Centinela 3D: centro de monitoreo SOC</title>
 <meta name="theme-color" content="#0b0e14">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Exo+2:wght@600;800&family=Rajdhani:wght@600;700&display=swap" rel="stylesheet">
 <style>
@@ -1151,5 +1153,6 @@ window.centinela = {voiceLines, voice, voiceMissing: () => voiceLines().filter(l
 if (document.fonts) Promise.all([document.fonts.load('800 40px "Exo 2"'), document.fonts.load('700 40px Rajdhani')]).then(() => refresh()).catch(() => {});
 }
 </script>
+<script>if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});</script>
 </body>
 </html>
